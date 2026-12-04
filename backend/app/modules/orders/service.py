@@ -36,7 +36,11 @@ def dispatch_for(order: Order, events: Sequence[OrderEvent]) -> DispatchRead:
         status = DISPATCH_EVENT_STATUS.get(event.event_type)
         if status is None:
             continue
-        detail = event.details.get("detail") if isinstance(event.details, dict) else None
+        details = event.details if isinstance(event.details, dict) else {}
+        recorded_attempt = details.get("attempt")
+        if recorded_attempt is not None and recorded_attempt != order.dispatch_attempt:
+            continue
+        detail = details.get("detail")
         return DispatchRead(
             status=status,  # type: ignore[arg-type]
             attempt=order.dispatch_attempt,

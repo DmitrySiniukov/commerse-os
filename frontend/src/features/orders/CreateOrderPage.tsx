@@ -56,7 +56,25 @@ function toPayload(values: FormValues): OrderPayload {
 export function CreateOrderPage() {
   const navigate = useNavigate();
   const [record, setRecord] = useState<SubmissionRecord>(() => readSubmission(sessionStorage) ?? createSubmission());
-  const [catalog, setCatalog] = useState<Record<string, Product>>({});
+  const [catalog, setCatalog] = useState<Record<string, Product>>(() => {
+    const saved = readSubmission(sessionStorage);
+    const initial: Record<string, Product> = {};
+    for (const line of saved?.lines ?? []) {
+      initial[line.product_id] = {
+        id: line.product_id,
+        sku: line.sku,
+        name: line.name,
+        category: "",
+        price: line.price,
+        stock_quantity: line.stock_quantity,
+        stock_status: "in_stock",
+        is_active: true,
+        created_at: "",
+        updated_at: "",
+      };
+    }
+    return initial;
+  });
   const [search, setSearch] = useState("");
   const [message, setMessage] = useState("");
   const [conflict, setConflict] = useState(false);
@@ -101,7 +119,9 @@ export function CreateOrderPage() {
         return;
       }
       if (isApiError(cause) && cause.status >= 400 && cause.status < 500) {
-        setRecord((current) => ({ ...current, ambiguous: false, submittedPayload: null }));
+        const next = { ...record, ambiguous: false, submittedPayload: null };
+        setRecord(next);
+        writeSubmission(sessionStorage, next);
         setMessage(cause.message);
         return;
       }
@@ -120,19 +140,29 @@ export function CreateOrderPage() {
       return;
     }
     inFlightKeys.add(record.idempotencyKey);
-    const next = { ...record, submittedPayload: payload, ambiguous: true };
+    const next = {
+      ...record,
+      submittedPayload: payload,
+      ambiguous: true,
+      lines: payload.items.flatMap((item) => {
+        const product = catalog[item.product_id];
+        return product
+          ? [{ product_id: product.id, name: product.name, sku: product.sku, price: product.price, stock_quantity: product.stock_quantity }]
+          : [];
+      }),
+    };
     setRecord(next);
     writeSubmission(sessionStorage, next);
     setMessage("");
     mutation.mutate(payload);
   }
 
-  const cents = sumCents(
-    watched.items.map((item) => {
-      const product = catalog[item.product_id];
-      return product ? lineCents(product.price, item.quantity || 0) : 0;
-    }),
-  );
+  const priced = watched.items.every((item) => catalog[item.product_id]);
+  const cents = priced
+    ? sumCents(
+        watched.items.map((item) => lineCents(catalog[item.product_id].price, item.quantity || 0)),
+      )
+    : null;
 
   return (
     <section className="motion-enter space-y-6">
@@ -251,6 +281,14 @@ export function CreateOrderPage() {
                   }}
                 />
               </Field>
+              {products.isError ? (
+                <p role="alert" className="mt-2 text-sm text-danger">
+                  Products could not be loaded.{" "}
+                  <button type="button" className="underline" onClick={() => void products.refetch()}>
+                    Try again
+                  </button>
+                </p>
+              ) : null}
               <ul className="mt-2">
                 {(products.data?.items ?? []).map((product) => {
                   const selected = watched.items.some((item) => item.product_id === product.id);
@@ -287,7 +325,9 @@ export function CreateOrderPage() {
           </dl>
           <div className="mt-4 flex items-end justify-between border-t border-line pt-4">
             <p className="text-sm text-muted">Estimated total</p>
-            <p data-cy="estimated-total" className="text-[28px] leading-none font-semibold tabular-nums">{formatMoney(centsToDecimal(cents))}</p>
+            <p data-cy="estimated-total" className="text-[28px] leading-none font-semibold tabular-nums">
+              {cents === null ? "—" : formatMoney(centsToDecimal(cents))}
+            </p>
           </div>
           <p className="mt-3 text-xs text-muted">Prices and stock shown are estimates. The server persists the authoritative total and processes inventory asynchronously.</p>
           {message && !conflict ? <p role="alert" className="mt-3 text-sm text-danger">{message}</p> : null}

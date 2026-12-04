@@ -3,10 +3,19 @@ export type OrderPayload = {
   items: Array<{ product_id: string; quantity: number }>;
 };
 
+export type StoredLine = {
+  product_id: string;
+  name: string;
+  sku: string;
+  price: string;
+  stock_quantity: number;
+};
+
 export type SubmissionRecord = {
   idempotencyKey: string;
   submittedPayload: OrderPayload | null;
   ambiguous: boolean;
+  lines?: StoredLine[];
 };
 
 export const SUBMISSION_STORAGE_KEY = "commerse-os.order-submission";

@@ -11,7 +11,7 @@ import { controlClass, Field } from "../../components/ui/Field";
 import { Pagination } from "../../components/ui/Pagination";
 import { EmptyState, ErrorState, LoadingState } from "../../components/ui/States";
 import { StatusBadge } from "../../components/ui/StatusBadge";
-import { useToast } from "../../components/ui/Toast";
+import { useToast } from "../../components/ui/useToast";
 import { errorMessage } from "../../lib/api/errors";
 import {
   adjustInventory,
@@ -362,6 +362,8 @@ function ProductForm({
   );
 }
 
+const stockSaves = new Set<string>();
+
 function StockDialog({
   open,
   product,
@@ -373,24 +375,50 @@ function StockDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
+  return (
+    <Dialog open={open} title="Adjust stock" onClose={onClose}>
+      {product ? (
+        <StockForm key={product.id} product={product} onClose={onClose} onSaved={onSaved} />
+      ) : null}
+    </Dialog>
+  );
+}
+
+function StockForm({
+  product,
+  onClose,
+  onSaved,
+}: {
+  product: Product;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [delta, setDelta] = useState("1");
   const [reason, setReason] = useState("received");
   const [error, setError] = useState("");
   const parsed = Number(delta);
-  const estimate = product && Number.isInteger(parsed) ? product.stock_quantity + parsed : null;
+  const estimate = Number.isInteger(parsed) ? product.stock_quantity + parsed : null;
   const mutation = useMutation({
-    mutationFn: () => adjustInventory(product?.id ?? "", parsed, reason),
-    onSuccess: onSaved,
-    onError: (cause) => setError(errorMessage(cause, "The adjustment was not saved.")),
+    mutationFn: () => adjustInventory(product.id, parsed, reason),
+    onSuccess: () => {
+      stockSaves.delete(product.id);
+      onSaved();
+    },
+    onError: (cause) => {
+      stockSaves.delete(product.id);
+      setError(errorMessage(cause, "The adjustment was not saved."));
+    },
   });
 
   return (
-    <Dialog open={open} title="Adjust stock" onClose={onClose}>
-      {product ? (
         <form
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault();
+            if (stockSaves.has(product.id)) {
+              return;
+            }
+            stockSaves.add(product.id);
             setError("");
             mutation.mutate();
           }}
@@ -413,8 +441,6 @@ function StockDialog({
             </Button>
           </div>
         </form>
-      ) : null}
-    </Dialog>
   );
 }
 

@@ -5,7 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import { Button } from "../../components/ui/Button";
 import { ErrorState, LoadingState } from "../../components/ui/States";
 import { StatusBadge } from "../../components/ui/StatusBadge";
-import { useToast } from "../../components/ui/Toast";
+import { useToast } from "../../components/ui/useToast";
 import { isApiError } from "../../lib/api/client";
 import { errorMessage } from "../../lib/api/errors";
 import { getOrder, queryKeys, retryOrder } from "../../lib/api/resources";
