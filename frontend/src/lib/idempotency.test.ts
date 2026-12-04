@@ -38,6 +38,13 @@ describe("idempotency records", () => {
     expect(payloadsEqual(original, { ...original, items: [{ ...original.items[0], quantity: 3 }, original.items[1]] })).toBe(false);
   });
 
+  it("compares names exactly as the server fingerprint does", () => {
+    // The server trims and lowercases the name, and nothing else.
+    expect(payloadsEqual(original, { ...original, customer_name: "  NORTHWIND  " })).toBe(true);
+    expect(payloadsEqual(original, { ...original, customer_name: "North wind" })).toBe(false);
+    expect(payloadsEqual({ ...original, customer_name: "A B" }, { ...original, customer_name: "A  B" })).toBe(false);
+  });
+
   it("clears only the submission record", () => {
     writeSubmission(sessionStorage, createSubmission());
     clearSubmission(sessionStorage);

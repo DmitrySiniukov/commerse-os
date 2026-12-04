@@ -20,9 +20,10 @@ export type SubmissionRecord = {
 
 export const SUBMISSION_STORAGE_KEY = "commerse-os.order-submission";
 
+/** Mirrors the server fingerprint: the name is trimmed and lowercased, lines are sorted. */
 export function normalizePayload(payload: OrderPayload): OrderPayload {
   return {
-    customer_name: payload.customer_name.trim().replace(/\s+/g, " ").toLowerCase(),
+    customer_name: payload.customer_name.trim().toLowerCase(),
     items: payload.items
       .map((item) => ({ product_id: item.product_id, quantity: item.quantity }))
       .sort((left, right) => left.product_id.localeCompare(right.product_id)),

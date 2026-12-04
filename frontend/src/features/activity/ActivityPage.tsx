@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { Button } from "../../components/ui/Button";
-import { controlClass } from "../../components/ui/Field";
+import { controlClass, filterControlClass } from "../../components/ui/Field";
 import { Pagination } from "../../components/ui/Pagination";
 import { EmptyState, ErrorState, LoadingState } from "../../components/ui/States";
 import { listActivity, queryKeys } from "../../lib/api/resources";
@@ -62,7 +62,7 @@ export function ActivityPage() {
           }}
         >
           <select
-            className={controlClass}
+            className={filterControlClass}
             aria-label="Event type"
             value={eventType}
             onChange={(event) => update({ eventType: event.target.value, page: 1 })}

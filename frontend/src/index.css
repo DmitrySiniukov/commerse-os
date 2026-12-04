@@ -41,6 +41,13 @@ textarea {
   outline-offset: 2px;
 }
 
+/* Page and dialog headings receive focus from script so that assistive technology
+   starts at the new content. They are not controls, so they get no focus ring. */
+h1[tabindex="-1"]:focus-visible,
+h2[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
 dialog {
   position: fixed;
   top: 50%;
@@ -88,4 +95,23 @@ dialog::backdrop {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* The mobile navigation drawer is a modal <dialog> pinned to the left edge. */
+dialog.nav-drawer {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(18rem, 85vw);
+  height: 100dvh;
+  max-height: none;
+  transform: none;
+  border: 0;
+  border-right: 1px solid var(--color-line);
+  border-radius: 0;
+  background: var(--color-shell);
+}
+
+dialog.nav-drawer::backdrop {
+  background: rgb(0 0 0 / 60%);
 }

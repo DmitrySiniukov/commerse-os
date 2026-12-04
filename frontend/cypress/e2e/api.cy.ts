@@ -1,12 +1,4 @@
-function assertIsolatedStack() {
-  const baseUrl = Cypress.config("baseUrl") ?? "";
-  const demoPorts = [":3000", ":8000"];
-  if (demoPorts.some((port) => baseUrl.includes(port))) {
-    throw new Error(
-      `API tests refuse ${baseUrl}. Point CYPRESS_BASE_URL at the isolated stack, not the demo.`,
-    );
-  }
-}
+import { assertIsolatedStack } from "../support/isolated";
 
 function uniqueSku(label: string) {
   return `CYP-${label}-${Date.now()}-${Cypress._.random(1000, 9999)}`;

@@ -1,22 +1,54 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { Button } from "../../components/ui/Button";
 import { ErrorState, LoadingState } from "../../components/ui/States";
 import { StatusBadge } from "../../components/ui/StatusBadge";
-import { useToast } from "../../components/ui/useToast";
+import { useToast, type ToastTone } from "../../components/ui/useToast";
 import { isApiError } from "../../lib/api/client";
 import { errorMessage } from "../../lib/api/errors";
 import { getOrder, queryKeys, retryOrder } from "../../lib/api/resources";
+import type { DispatchStatus, Order } from "../../lib/api/types";
 import { canRedispatch, eventDetail, eventLabel, formatTimestamp } from "../../lib/format";
-import { centsToDecimal, formatMoney, lineCents } from "../../lib/money";
-import { isTerminalStatus, pollInterval, POLL_STOP_MS } from "./polling";
+import { formatCents, formatMoney, lineCents } from "../../lib/money";
+import {
+  observationExpired,
+  pollInterval,
+  POLL_STOP_MS,
+  shouldResumeOnVisible,
+  terminalOutcomeKey,
+} from "./polling";
 
-const DISPATCH_COPY: Record<string, string> = {
+// Recovery copy for an order that can still be redispatched. A CONFIRMED or REJECTED
+// order never shows it: its dispatch status is history, not a problem to fix.
+const DISPATCH_COPY: Partial<Record<DispatchStatus, string>> = {
   failed: "Dispatch failed. The original order remains saved. Retry dispatch without creating a new order.",
   uncertain: "Dispatch is uncertain. The order was saved. Retry is safe and does not create a second order.",
+  not_dispatched: "No broker dispatch is recorded for this order. Retry dispatch to queue it. This does not create a second order.",
 };
+
+/** Toast copy for the outcome of this redispatch request, not the persisted projection. */
+function redispatchOutcome(dispatch: Order["dispatch"]): { message: string; tone: ToastTone } {
+  switch (dispatch.status) {
+    case "confirmed":
+      return { message: "Redispatch queued. The broker accepted it; the order is still processing.", tone: "success" };
+    case "failed":
+      return { message: "Redispatch failed. The order is still saved. Try again when the broker is available.", tone: "error" };
+    case "uncertain":
+      return {
+        message: "Queue confirmation not received. The order is saved, and retrying dispatch is safe.",
+        tone: "warning",
+      };
+    case "not_dispatched":
+      return {
+        message: `Redispatch was not queued.${dispatch.detail ? ` ${dispatch.detail}` : ""} The order is still saved.`,
+        tone: "error",
+      };
+  }
+}
+
+const RELATED_QUERY_KEYS = [["orders"], ["products"], ["product-search"], queryKeys.dashboard, ["activity"]] as const;
 
 export function OrderDetailRoute() {
   const { id = "" } = useParams();
@@ -28,71 +60,113 @@ export function OrderDetailPage() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const [startedAt, setStartedAt] = useState(() => Date.now());
-  const invalidated = useRef(false);
+  const lastOutcome = useRef<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [retryError, setRetryError] = useState("");
-  const [retrying, setRetrying] = useState(false);
 
   const order = useQuery({
     queryKey: queryKeys.order(id),
     queryFn: ({ signal }) => getOrder(id, signal),
     enabled: Boolean(id),
     refetchInterval: (query) =>
-      pollInterval(Date.now() - startedAt, query.state.data?.status, document.hidden),
+      pollInterval({
+        elapsedMs: Date.now() - startedAt,
+        status: query.state.data?.status,
+        hidden: document.hidden,
+        errored: query.state.status === "error",
+      }),
   });
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    const status = order.data?.status;
-    if (!isTerminalStatus(status) || invalidated.current) {
-      return;
-    }
-    invalidated.current = true;
-    void queryClient.invalidateQueries({ queryKey: ["orders"] });
-    void queryClient.invalidateQueries({ queryKey: ["products"] });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-    void queryClient.invalidateQueries({ queryKey: ["activity"] });
-  }, [order.data?.status, queryClient]);
-
-  if (order.isLoading) {
-    return <LoadingState label="Loading order" />;
-  }
-  if (order.isError || !order.data) {
-    return <ErrorState message="This order could not be loaded." onRetry={() => void order.refetch()} />;
-  }
-  const data = order.data;
-  const elapsed = now - startedAt;
-  const delayed = data.status === "PENDING" && pollInterval(elapsed, data.status, false) === false;
-  const dispatchCopy = DISPATCH_COPY[data.dispatch.status];
-
-  function refresh() {
+  function restartObservation() {
     const stamp = Date.now();
     setStartedAt(stamp);
     setNow(stamp);
+  }
+
+  /** A manual refresh or retry starts a new observation window, then fetches. */
+  function refresh() {
+    restartObservation();
     void order.refetch();
   }
 
-  async function redispatch() {
-    setRetrying(true);
-    setRetryError("");
-    try {
-      await retryOrder(data.id);
-      setStartedAt(Date.now());
+  // A one-second clock drives the delayed-processing notice. It runs only while a
+  // pending order is inside its observation window.
+  const watching = order.data?.status === "PENDING" && !observationExpired(now - startedAt, order.data.status);
+  useEffect(() => {
+    if (!watching) {
+      return;
+    }
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [watching]);
+
+  // Time spent in a hidden tab must not leave a stale Pending on screen: when the tab
+  // becomes visible again, refetch once and restart the bounded observation window.
+  useEffect(() => {
+    function onVisibilityChange() {
+      if (document.hidden) {
+        return;
+      }
+      const state = queryClient.getQueryState<Order>(queryKeys.order(id));
+      if (!shouldResumeOnVisible(state?.data?.status, state?.status === "error")) {
+        return;
+      }
+      const stamp = Date.now();
+      setStartedAt(stamp);
+      setNow(stamp);
+      void queryClient.refetchQueries({ queryKey: queryKeys.order(id), exact: true });
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [id, queryClient]);
+
+  const outcomeKey = terminalOutcomeKey(order.data?.status, order.data?.dispatch.attempt);
+  useEffect(() => {
+    if (outcomeKey === null || lastOutcome.current === outcomeKey) {
+      return;
+    }
+    lastOutcome.current = outcomeKey;
+    for (const queryKey of RELATED_QUERY_KEYS) {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+  }, [outcomeKey, queryClient]);
+
+  const redispatch = useMutation({
+    mutationFn: () => retryOrder(id),
+    onMutate: () => setRetryError(""),
+    onSuccess: async (result) => {
+      const outcome = redispatchOutcome(result.dispatch);
+      toast(outcome.message, { tone: outcome.tone });
+      if (result.dispatch.status === "confirmed" || result.dispatch.status === "uncertain") {
+        restartObservation();
+      }
       await order.refetch();
-      toast("Redispatch requested");
-    } catch (cause) {
+    },
+    onError: async (cause) => {
       if (isApiError(cause) && cause.status === 409) {
         await order.refetch();
       }
       setRetryError(errorMessage(cause, "Redispatch failed."));
-    } finally {
-      setRetrying(false);
-    }
+    },
+  });
+
+  if (order.isLoading) {
+    return <LoadingState label="Loading order" />;
   }
+  if (!order.data) {
+    const missing = isApiError(order.error) && order.error.status === 404;
+    return (
+      <ErrorState
+        message={missing ? "This order could not be loaded. It does not exist." : "This order could not be loaded."}
+        onRetry={refresh}
+      />
+    );
+  }
+  const data = order.data;
+  const elapsed = now - startedAt;
+  const delayed = observationExpired(elapsed, data.status);
+  const recoverable = canRedispatch(data.status);
+  const dispatchCopy = recoverable ? DISPATCH_COPY[data.dispatch.status] : undefined;
 
   return (
     <section className="motion-enter space-y-6">
@@ -106,6 +180,11 @@ export function OrderDetailPage() {
           <Link to="/orders" className="inline-flex min-h-11 items-center rounded-[8px] border border-line px-4 text-sm">All orders</Link>
         </div>
       </div>
+      {order.isError ? (
+        <p data-cy="order-refresh-error" role="alert" className="rounded-[12px] border border-danger/40 bg-danger/10 p-4 text-sm">
+          The latest refresh failed, so automatic refresh has stopped. The details below may be out of date. Use Refresh to try again.
+        </p>
+      ) : null}
       <div className="grid gap-4 lg:grid-cols-3">
         <article className="rounded-[12px] border border-line bg-surface p-5">
           <p className="text-sm text-muted">Order status</p>
@@ -117,8 +196,13 @@ export function OrderDetailPage() {
         </article>
         <article className="rounded-[12px] border border-line bg-surface p-5">
           <p className="text-sm text-muted">Dispatch status</p>
-          <div className="mt-3" data-cy="dispatch-status"><StatusBadge kind="dispatch" value={data.dispatch.status} /></div>
-          <p className="mt-2 text-xs text-muted">Attempt {data.dispatch.attempt}. Broker accepted is not an order confirmation.</p>
+          <div className="mt-3" data-cy="dispatch-status">
+            <StatusBadge kind="dispatch" value={data.dispatch.status} neutral={!recoverable} />
+          </div>
+          <p data-cy="dispatch-attempt" className="mt-2 text-xs text-muted">
+            {data.dispatch.attempt > 0 ? `Attempt ${data.dispatch.attempt}.` : "No dispatch attempt recorded."}
+            {data.dispatch.status === "confirmed" ? " Broker accepted is not an order confirmation." : null}
+          </p>
         </article>
       </div>
       {data.failure_reason ? (
@@ -126,7 +210,9 @@ export function OrderDetailPage() {
           {data.failure_reason}
         </p>
       ) : null}
-      {dispatchCopy ? <p className="rounded-[12px] border border-warning/40 bg-warning/10 p-4 text-sm">{dispatchCopy}</p> : null}
+      {dispatchCopy ? (
+        <p data-cy="dispatch-recovery" className="rounded-[12px] border border-warning/40 bg-warning/10 p-4 text-sm">{dispatchCopy}</p>
+      ) : null}
       {delayed ? (
         <div data-cy="order-delayed" className="rounded-[12px] border border-line bg-surface p-4 text-sm">
           <p>Processing is taking longer than a minute. Automatic refresh has stopped. Refresh to watch again, or redispatch if the order is still pending or failed.</p>
@@ -134,9 +220,9 @@ export function OrderDetailPage() {
         </div>
       ) : null}
       {retryError ? <p role="alert" className="text-sm text-danger">{retryError}</p> : null}
-      {canRedispatch(data.status) ? (
-        <Button data-cy="order-redispatch" variant="primary" disabled={retrying} onClick={() => void redispatch()}>
-          Retry dispatch
+      {recoverable ? (
+        <Button data-cy="order-redispatch" variant="primary" disabled={redispatch.isPending} onClick={() => redispatch.mutate()}>
+          {redispatch.isPending ? "Retrying dispatch" : "Retry dispatch"}
         </Button>
       ) : null}
       <div className="grid gap-4 xl:grid-cols-[1.8fr_1fr]">
@@ -162,7 +248,7 @@ export function OrderDetailPage() {
                     </td>
                     <td className="py-3 tabular-nums">{formatMoney(item.unit_price)}</td>
                     <td className="py-3 tabular-nums">{item.quantity}</td>
-                    <td className="py-3 tabular-nums">{formatMoney(centsToDecimal(lineCents(item.unit_price, item.quantity)))}</td>
+                    <td className="py-3 tabular-nums">{formatCents(lineCents(item.unit_price, item.quantity))}</td>
                   </tr>
                 ))}
               </tbody>

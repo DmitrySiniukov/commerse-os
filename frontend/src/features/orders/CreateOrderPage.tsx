@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
-import { controlClass, Field } from "../../components/ui/Field";
+import { controlBaseClass, controlClass, Field } from "../../components/ui/Field";
 import { isApiError } from "../../lib/api/client";
 import { errorMessage } from "../../lib/api/errors";
 import { createOrder, searchActiveProducts } from "../../lib/api/resources";
@@ -21,19 +21,40 @@ import {
   type OrderPayload,
   type SubmissionRecord,
 } from "../../lib/idempotency";
-import { centsToDecimal, formatMoney, lineCents, sumCents } from "../../lib/money";
+import {
+  formatCents,
+  formatMoney,
+  isWholeQuantity,
+  lineCents,
+  MAX_ORDER_TOTAL_CENTS,
+  sumCents,
+} from "../../lib/money";
+import {
+  formatCount,
+  MAX_ORDER_LINE_QUANTITY,
+  MAX_ORDER_LINES,
+  pluralize,
+  textField,
+  wholeNumberField,
+} from "../../lib/validation";
 
 const formSchema = z
   .object({
-    customer_name: z.string().trim().min(1, "Customer name is required.").max(120),
+    customer_name: textField("Customer name", 120),
     items: z
       .array(
         z.object({
           product_id: z.string().uuid(),
-          quantity: z.number().int().positive("Quantity must be a positive integer."),
+          quantity: wholeNumberField({
+            missing: "Enter a quantity.",
+            label: "Quantity",
+            min: 1,
+            max: MAX_ORDER_LINE_QUANTITY,
+          }),
         }),
       )
-      .min(1, "Add at least one product."),
+      .min(1, "Add at least one product.")
+      .max(MAX_ORDER_LINES, `An order can have at most ${MAX_ORDER_LINES} products.`),
   })
   .superRefine((value, context) => {
     const ids = value.items.map((item) => item.product_id);
@@ -43,6 +64,8 @@ const formSchema = z
   });
 
 type FormValues = z.infer<typeof formSchema>;
+
+const TOTAL_LIMIT_ERROR_ID = "order-total-limit-error";
 
 const inFlightKeys = new Set<string>();
 
@@ -55,7 +78,17 @@ function toPayload(values: FormValues): OrderPayload {
 
 export function CreateOrderPage() {
   const navigate = useNavigate();
-  const [record, setRecord] = useState<SubmissionRecord>(() => readSubmission(sessionStorage) ?? createSubmission());
+  // A stored key is reused only if something was sent with it. A key that was never
+  // sent is replaced, so a duplicated browser tab (which copies sessionStorage) cannot
+  // create a second, different order under the same key.
+  const [record, setRecord] = useState<SubmissionRecord>(() => {
+    const saved = readSubmission(sessionStorage);
+    return saved?.submittedPayload ? saved : createSubmission();
+  });
+  // The record is marked ambiguous before every request so a reload mid-request can
+  // recover safely. The banner is shown only for a genuinely unresolved outcome: one
+  // restored from storage on mount, or a request that ended without a definite answer.
+  const [unresolved, setUnresolved] = useState(() => record.ambiguous);
   const [catalog, setCatalog] = useState<Record<string, Product>>(() => {
     const saved = readSubmission(sessionStorage);
     const initial: Record<string, Product> = {};
@@ -114,17 +147,20 @@ export function CreateOrderPage() {
     onError: (cause) => {
       if (isApiError(cause) && cause.status === 409) {
         setConflict(true);
+        setUnresolved(false);
         setRecord((current) => ({ ...current, ambiguous: false }));
         setMessage(`${cause.message} Start a new order before changing the payload.`);
         return;
       }
       if (isApiError(cause) && cause.status >= 400 && cause.status < 500) {
         const next = { ...record, ambiguous: false, submittedPayload: null };
+        setUnresolved(false);
         setRecord(next);
         writeSubmission(sessionStorage, next);
-        setMessage(cause.message);
+        setMessage(errorMessage(cause, "The order was not accepted."));
         return;
       }
+      setUnresolved(true);
       setRecord((current) => ({ ...current, ambiguous: true }));
       setMessage(
         `${errorMessage(cause, "The response was ambiguous.")} The original order may already exist. Retry uses the same idempotency key.`,
@@ -153,16 +189,24 @@ export function CreateOrderPage() {
     };
     setRecord(next);
     writeSubmission(sessionStorage, next);
+    setUnresolved(false);
     setMessage("");
     mutation.mutate(payload);
   }
 
+  // Preview only. Quantities that are not whole numbers leave the total unknown
+  // instead of crashing; the server computes and stores the authoritative total.
   const priced = watched.items.every((item) => catalog[item.product_id]);
   const cents = priced
-    ? sumCents(
-        watched.items.map((item) => lineCents(catalog[item.product_id].price, item.quantity || 0)),
-      )
+    ? sumCents(watched.items.map((item) => lineCents(catalog[item.product_id].price, item.quantity)))
     : null;
+  const totalTooLarge = cents !== null && cents > MAX_ORDER_TOTAL_CENTS;
+  const units = watched.items.every((item) => isWholeQuantity(item.quantity))
+    ? watched.items.reduce((total, item) => total + BigInt(item.quantity), 0n)
+    : null;
+  const itemsError = form.formState.errors.items?.message ?? form.formState.errors.items?.root?.message;
+  const atLineLimit = lines.fields.length >= MAX_ORDER_LINES;
+  const showUnresolved = locked && unresolved && !mutation.isPending;
 
   return (
     <section className="motion-enter space-y-6">
@@ -173,8 +217,8 @@ export function CreateOrderPage() {
         </div>
         <Link to="/orders" className="inline-flex min-h-11 items-center rounded-[8px] border border-line px-4 text-sm">Cancel</Link>
       </div>
-      {locked ? (
-        <div data-cy="order-submission-ambiguous" role="status" className="rounded-[12px] border border-warning/50 bg-warning/10 p-4 text-sm">
+      {showUnresolved ? (
+        <div data-cy="order-submission-ambiguous" role="alert" className="rounded-[12px] border border-warning/50 bg-warning/10 p-4 text-sm">
           <p>The previous submission did not return a definite response. Retry the original payload, or abandon it and start a new order.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button
@@ -201,10 +245,21 @@ export function CreateOrderPage() {
       ) : null}
       <form
         className="grid gap-4 xl:grid-cols-[1.8fr_1fr]"
+        noValidate
         onSubmit={form.handleSubmit((values) => {
+          if (totalTooLarge) {
+            return;
+          }
           const payload = toPayload(values);
-          if (record.submittedPayload && record.ambiguous && !payloadsEqual(record.submittedPayload, payload)) {
-            setAbandonOpen(true);
+          // Once a payload has been sent with this key, the key belongs to that payload.
+          // A different payload needs a new key, which only abandonment creates. The
+          // same payload is resent exactly as it was stored.
+          if (record.submittedPayload) {
+            if (!payloadsEqual(record.submittedPayload, payload)) {
+              setAbandonOpen(true);
+              return;
+            }
+            submitPayload(record.submittedPayload);
             return;
           }
           submitPayload(payload);
@@ -227,19 +282,21 @@ export function CreateOrderPage() {
           <section className="rounded-[12px] border border-line bg-surface p-5">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold">Order items</h2>
-              <p className="text-xs text-muted">{watched.items.length} products</p>
+              <p className="text-xs text-muted">{pluralize(watched.items.length, "product")}</p>
             </div>
             <ul className="mt-4 divide-y divide-line">
               {lines.fields.map((field, index) => {
                 const product = catalog[field.product_id];
-                const quantity = watched.items[index]?.quantity ?? 0;
+                const quantity = watched.items[index]?.quantity ?? Number.NaN;
                 const overStock = product ? quantity > product.stock_quantity : false;
+                const quantityError = form.formState.errors.items?.[index]?.quantity?.message;
+                const quantityErrorId = `order-line-${field.id}-quantity-error`;
                 return (
                   <li key={field.id} className="flex flex-wrap items-center gap-3 py-3">
                     <div className="min-w-40 flex-1">
                       <p className="text-sm font-medium">{product?.name ?? field.product_id}</p>
                       <p className="text-xs text-muted">
-                        {product ? `${formatMoney(product.price)} · ${product.stock_quantity} available` : "Saved product"}
+                        {product ? `${formatMoney(product.price)} · ${formatCount(product.stock_quantity)} available` : "Saved product"}
                       </p>
                       {overStock ? (
                         <p className="text-xs text-warning">Quantity is above the displayed stock. The server may reject the order.</p>
@@ -247,31 +304,41 @@ export function CreateOrderPage() {
                     </div>
                     <input
                       data-cy="order-quantity"
-                      className={`${controlClass} w-24`}
+                      className={`${controlBaseClass} w-28`}
                       type="number"
+                      inputMode="numeric"
                       min={1}
+                      max={MAX_ORDER_LINE_QUANTITY}
+                      step={1}
                       disabled={locked}
                       aria-label={`Quantity for ${product?.name ?? "product"}`}
+                      aria-invalid={quantityError ? true : undefined}
+                      aria-describedby={quantityError ? quantityErrorId : undefined}
                       {...form.register(`items.${index}.quantity`, { valueAsNumber: true })}
                     />
-                    <p className="w-24 text-right text-sm tabular-nums">
-                      {product ? formatMoney(centsToDecimal(lineCents(product.price, quantity || 0))) : "—"}
+                    <p className="min-w-24 text-right text-sm tabular-nums">
+                      {product ? formatCents(lineCents(product.price, quantity)) : "—"}
                     </p>
-                    <Button disabled={locked} aria-label="Remove product" onClick={() => lines.remove(index)}>Remove</Button>
+                    <Button disabled={locked} aria-label={`Remove ${product?.name ?? "product"}`} onClick={() => lines.remove(index)}>Remove</Button>
+                    {quantityError ? (
+                      <p id={quantityErrorId} data-cy="order-quantity-error" className="w-full text-xs text-danger">
+                        {quantityError}
+                      </p>
+                    ) : null}
                   </li>
                 );
               })}
             </ul>
-            {form.formState.errors.items?.message ? (
-              <p role="alert" className="mt-2 text-sm text-danger">{form.formState.errors.items.message}</p>
+            {itemsError ? (
+              <p role="alert" data-cy="order-items-error" className="mt-2 text-sm text-danger">{itemsError}</p>
             ) : null}
             <div className="mt-4">
               <Field label="Add a product">
                 <input
                   data-cy="order-product-picker"
                   className={controlClass}
-                  disabled={locked}
-                  placeholder="Search active products"
+                  disabled={locked || atLineLimit}
+                  placeholder={atLineLimit ? `Limit of ${MAX_ORDER_LINES} products reached` : "Search active products"}
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                   onKeyDown={(event) => {
@@ -297,7 +364,7 @@ export function CreateOrderPage() {
                       <button
                         type="button"
                         className="flex min-h-11 w-full items-center justify-between rounded-[8px] px-2 text-left text-sm hover:bg-raised disabled:opacity-50"
-                        disabled={locked || selected}
+                        disabled={locked || selected || atLineLimit}
                         onClick={() => {
                           setCatalog((current) => ({ ...current, [product.id]: product }));
                           lines.append({ product_id: product.id, quantity: 1 });
@@ -305,7 +372,7 @@ export function CreateOrderPage() {
                         }}
                       >
                         <span>{product.name}</span>
-                        <span className="text-muted">{product.sku} · {product.stock_quantity} available</span>
+                        <span className="text-muted">{product.sku} · {formatCount(product.stock_quantity)} available</span>
                       </button>
                     </li>
                   );
@@ -320,18 +387,30 @@ export function CreateOrderPage() {
             <div className="flex justify-between"><dt>Line items</dt><dd>{watched.items.length}</dd></div>
             <div className="flex justify-between">
               <dt>Total units</dt>
-              <dd>{watched.items.reduce((total, item) => total + (item.quantity || 0), 0)}</dd>
+              <dd>{units === null ? "—" : units.toLocaleString("en-US")}</dd>
             </div>
           </dl>
           <div className="mt-4 flex items-end justify-between border-t border-line pt-4">
             <p className="text-sm text-muted">Estimated total</p>
             <p data-cy="estimated-total" className="text-[28px] leading-none font-semibold tabular-nums">
-              {cents === null ? "—" : formatMoney(centsToDecimal(cents))}
+              {formatCents(cents)}
             </p>
           </div>
+          {totalTooLarge ? (
+            <p id={TOTAL_LIMIT_ERROR_ID} role="alert" data-cy="order-total-limit" className="mt-3 text-sm text-danger">
+              The estimated total is above the {formatCents(MAX_ORDER_TOTAL_CENTS)} order limit. Lower the quantities or split the order.
+            </p>
+          ) : null}
           <p className="mt-3 text-xs text-muted">Prices and stock shown are estimates. The server persists the authoritative total and processes inventory asynchronously.</p>
           {message && !conflict ? <p role="alert" className="mt-3 text-sm text-danger">{message}</p> : null}
-          <Button data-cy="order-submit" className="mt-4 w-full" variant="primary" type="submit" disabled={locked || mutation.isPending}>
+          <Button
+            data-cy="order-submit"
+            className="mt-4 w-full"
+            variant="primary"
+            type="submit"
+            disabled={locked || mutation.isPending || totalTooLarge}
+            aria-describedby={totalTooLarge ? TOTAL_LIMIT_ERROR_ID : undefined}
+          >
             {mutation.isPending ? "Submitting" : "Submit order"}
           </Button>
         </aside>
@@ -349,6 +428,7 @@ export function CreateOrderPage() {
               clearSubmission(sessionStorage);
               writeSubmission(sessionStorage, fresh);
               setRecord(fresh);
+              setUnresolved(false);
               setConflict(false);
               form.reset({ customer_name: "", items: [] });
               setMessage("");

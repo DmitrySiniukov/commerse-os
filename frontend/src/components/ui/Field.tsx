@@ -21,5 +21,10 @@ export function Field({
   );
 }
 
-export const controlClass =
-  "w-full rounded-[8px] border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted";
+export const controlBaseClass =
+  "rounded-[8px] border border-line bg-canvas px-3 py-2 text-sm text-ink placeholder:text-muted";
+
+export const controlClass = `w-full ${controlBaseClass}`;
+
+/** Toolbar filters fill a narrow row but size to their content on wider screens. */
+export const filterControlClass = `w-full min-[768px]:w-auto ${controlBaseClass}`;

@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useSearchParams } from "react-router-dom";
 
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
-import { controlClass, Field } from "../../components/ui/Field";
+import { controlClass, Field, filterControlClass } from "../../components/ui/Field";
 import { Pagination } from "../../components/ui/Pagination";
 import { EmptyState, ErrorState, LoadingState } from "../../components/ui/States";
 import { StatusBadge } from "../../components/ui/StatusBadge";
@@ -25,7 +25,8 @@ import {
 } from "../../lib/api/resources";
 import type { Product, ProductQuery } from "../../lib/api/types";
 import { formatTimestamp } from "../../lib/format";
-import { formatMoney } from "../../lib/money";
+import { decimalToCents, formatCents, formatMoney, MAX_PRICE_CENTS } from "../../lib/money";
+import { formatCount, MAX_STOCK_QUANTITY, skuField, textField, wholeNumberField } from "../../lib/validation";
 
 function readQuery(params: URLSearchParams): ProductQuery {
   return {
@@ -129,20 +130,20 @@ export function ProductsPage() {
             aria-label="Search name or SKU"
             onChange={(event) => setSearchDraft(event.target.value)}
           />
-          <select className={controlClass} aria-label="Category" value={query.category} onChange={(event) => update({ category: event.target.value, page: 1 })}>
+          <select className={filterControlClass} aria-label="Category" value={query.category} onChange={(event) => update({ category: event.target.value, page: 1 })}>
             <option value="">All categories</option>
             {(categories.data ?? []).map((category) => (
               <option key={category} value={category}>{category}</option>
             ))}
           </select>
-          <select className={controlClass} aria-label="Stock status" value={query.stockStatus} onChange={(event) => update({ stockStatus: event.target.value, page: 1 })}>
+          <select className={filterControlClass} aria-label="Stock status" value={query.stockStatus} onChange={(event) => update({ stockStatus: event.target.value, page: 1 })}>
             <option value="">All stock states</option>
             <option value="in_stock">In stock</option>
             <option value="low_stock">Low stock</option>
             <option value="out_of_stock">Out of stock</option>
           </select>
           <select
-            className={controlClass}
+            className={filterControlClass}
             aria-label="Sort"
             value={`${query.sort}:${query.direction}`}
             onChange={(event) => {
@@ -193,7 +194,7 @@ export function ProductsPage() {
                     </td>
                     <td className="px-4 py-3 text-muted">{product.category}</td>
                     <td className="px-4 py-3 tabular-nums">{formatMoney(product.price)}</td>
-                    <td className="px-4 py-3 tabular-nums">{product.stock_quantity}</td>
+                    <td data-cy="product-stock" className="px-4 py-3 tabular-nums">{formatCount(product.stock_quantity)}</td>
                     <td className="px-4 py-3">
                       {product.is_active ? (
                         <StatusBadge kind="stock" value={product.stock_status} />
@@ -261,12 +262,24 @@ export function ProductsPage() {
   );
 }
 
+// Mirrors the API: trimmed single-line text, NUMERIC(12,2) prices, and int4-safe stock.
 const productSchema = z.object({
-  sku: z.string().trim().min(2, "SKU must be at least 2 characters.").max(64),
-  name: z.string().trim().min(1, "Name is required.").max(200),
-  category: z.string().trim().min(1, "Category is required.").max(80),
-  price: z.string().regex(/^\d+(\.\d{1,2})?$/, "Use a price with up to two decimal places."),
-  stock_quantity: z.number().int().min(0, "Opening stock cannot be negative."),
+  sku: skuField(),
+  name: textField("Name", 200),
+  category: textField("Category", 80),
+  price: z
+    .string()
+    .trim()
+    .regex(/^\d+(\.\d{1,2})?$/, "Use a price with up to two decimal places.")
+    .refine((value) => (decimalToCents(value) ?? 0n) <= MAX_PRICE_CENTS, {
+      message: `Price cannot exceed ${formatCents(MAX_PRICE_CENTS)}.`,
+    }),
+  stock_quantity: wholeNumberField({
+    missing: "Enter the opening stock.",
+    label: "Opening stock",
+    min: 0,
+    max: MAX_STOCK_QUANTITY,
+  }),
 });
 
 type ProductFormValues = z.infer<typeof productSchema>;
@@ -333,22 +346,30 @@ function ProductForm({
   });
 
   return (
-    <form className="space-y-4" onSubmit={form.handleSubmit((values) => mutation.mutate(values))}>
+    <form className="space-y-4" noValidate onSubmit={form.handleSubmit((values) => mutation.mutate(values))}>
       <Field label="SKU" hint="The server stores SKUs in uppercase." error={form.formState.errors.sku?.message}>
-        <input data-cy="product-sku" className={controlClass} {...form.register("sku")} />
+        <input data-cy="product-sku" className={controlClass} aria-invalid={form.formState.errors.sku ? true : undefined} {...form.register("sku")} />
       </Field>
       <Field label="Name" error={form.formState.errors.name?.message}>
-        <input data-cy="product-name" className={controlClass} {...form.register("name")} />
+        <input data-cy="product-name" className={controlClass} aria-invalid={form.formState.errors.name ? true : undefined} {...form.register("name")} />
       </Field>
       <Field label="Category" error={form.formState.errors.category?.message}>
-        <input className={controlClass} {...form.register("category")} />
+        <input className={controlClass} aria-invalid={form.formState.errors.category ? true : undefined} {...form.register("category")} />
       </Field>
       <Field label="Price" hint="Decimal amount, for example 12.50." error={form.formState.errors.price?.message}>
-        <input className={controlClass} inputMode="decimal" {...form.register("price")} />
+        <input className={controlClass} inputMode="decimal" aria-invalid={form.formState.errors.price ? true : undefined} {...form.register("price")} />
       </Field>
       {product ? null : (
         <Field label="Opening stock" error={form.formState.errors.stock_quantity?.message}>
-          <input className={controlClass} type="number" min={0} {...form.register("stock_quantity", { valueAsNumber: true })} />
+          <input
+            className={controlClass}
+            type="number"
+            min={0}
+            max={MAX_STOCK_QUANTITY}
+            step={1}
+            aria-invalid={form.formState.errors.stock_quantity ? true : undefined}
+            {...form.register("stock_quantity", { valueAsNumber: true })}
+          />
         </Field>
       )}
       {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
@@ -384,6 +405,18 @@ function StockDialog({
   );
 }
 
+const stockSchema = z.object({
+  quantity_delta: wholeNumberField({
+    missing: "Enter a quantity change.",
+    label: "Quantity change",
+    min: -MAX_STOCK_QUANTITY,
+    max: MAX_STOCK_QUANTITY,
+  }).refine((value) => value !== 0, { message: "Quantity change cannot be zero." }),
+  reason: textField("Reason", 200),
+});
+
+type StockFormValues = z.infer<typeof stockSchema>;
+
 function StockForm({
   product,
   onClose,
@@ -393,13 +426,16 @@ function StockForm({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [delta, setDelta] = useState("1");
-  const [reason, setReason] = useState("received");
   const [error, setError] = useState("");
-  const parsed = Number(delta);
-  const estimate = Number.isInteger(parsed) ? product.stock_quantity + parsed : null;
+  const form = useForm<StockFormValues>({
+    resolver: zodResolver(stockSchema),
+    defaultValues: { quantity_delta: 1, reason: "received" },
+  });
+  const delta = useWatch({ control: form.control, name: "quantity_delta" });
+  // A preview from the displayed stock, which may be stale. The server decides.
+  const estimate = Number.isSafeInteger(delta) ? product.stock_quantity + delta : null;
   const mutation = useMutation({
-    mutationFn: () => adjustInventory(product.id, parsed, reason),
+    mutationFn: (values: StockFormValues) => adjustInventory(product.id, values.quantity_delta, values.reason),
     onSuccess: () => {
       stockSaves.delete(product.id);
       onSaved();
@@ -409,38 +445,54 @@ function StockForm({
       setError(errorMessage(cause, "The adjustment was not saved."));
     },
   });
+  const deltaError = form.formState.errors.quantity_delta?.message;
+  const reasonError = form.formState.errors.reason?.message;
 
   return (
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (stockSaves.has(product.id)) {
-              return;
-            }
-            stockSaves.add(product.id);
-            setError("");
-            mutation.mutate();
-          }}
-        >
-          <p className="text-sm text-muted">
-            Current stock for {product.name} is {product.stock_quantity}. The movement is recorded as manual_adjustment.
-          </p>
-          <Field label="Quantity change" hint="Use a non-zero signed integer. Negative values remove stock.">
-            <input className={controlClass} value={delta} required onChange={(event) => setDelta(event.target.value)} />
-          </Field>
-          <Field label="Reason" hint="Required by the API. The stored movement reason is always manual_adjustment.">
-            <input className={controlClass} value={reason} required onChange={(event) => setReason(event.target.value)} />
-          </Field>
-          <p className="text-sm">Estimated stock after save: {estimate ?? "—"}</p>
-          {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
-          <div className="flex justify-end gap-2">
-            <Button onClick={onClose}>Cancel</Button>
-            <Button variant="primary" type="submit" disabled={mutation.isPending || !Number.isInteger(parsed) || parsed === 0}>
-              Save adjustment
-            </Button>
-          </div>
-        </form>
+    <form
+      className="space-y-4"
+      noValidate
+      onSubmit={form.handleSubmit((values) => {
+        if (stockSaves.has(product.id)) {
+          return;
+        }
+        stockSaves.add(product.id);
+        setError("");
+        mutation.mutate(values);
+      })}
+    >
+      <p className="text-sm text-muted">
+        Current stock for {product.name} is {formatCount(product.stock_quantity)}. The movement is recorded as manual_adjustment.
+      </p>
+      <Field label="Quantity change" hint="Use a non-zero signed integer. Negative values remove stock." error={deltaError}>
+        <input
+          className={controlClass}
+          type="number"
+          step={1}
+          min={-MAX_STOCK_QUANTITY}
+          max={MAX_STOCK_QUANTITY}
+          aria-invalid={deltaError ? true : undefined}
+          {...form.register("quantity_delta", { valueAsNumber: true })}
+        />
+      </Field>
+      <Field label="Reason" hint="Required by the API. The stored movement reason is always manual_adjustment." error={reasonError}>
+        <input className={controlClass} aria-invalid={reasonError ? true : undefined} {...form.register("reason")} />
+      </Field>
+      <p className="text-sm">Estimated stock after save: {estimate === null ? "—" : formatCount(estimate)}</p>
+      {estimate !== null && estimate < 0 ? (
+        <p className="text-sm text-warning">This would take the displayed stock below zero. The server will reject it if stock is still {formatCount(product.stock_quantity)}.</p>
+      ) : null}
+      {estimate !== null && estimate > MAX_STOCK_QUANTITY ? (
+        <p className="text-sm text-warning">This would exceed the {formatCount(MAX_STOCK_QUANTITY)} unit stock limit. The server will reject it.</p>
+      ) : null}
+      {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+      <div className="flex justify-end gap-2">
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="primary" type="submit" disabled={mutation.isPending}>
+          Save adjustment
+        </Button>
+      </div>
+    </form>
   );
 }
 

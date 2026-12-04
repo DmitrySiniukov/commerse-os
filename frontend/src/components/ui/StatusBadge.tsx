@@ -30,9 +30,12 @@ function toneFor(kind: string, value: string): string {
 export function StatusBadge({
   kind,
   value,
+  neutral = false,
 }: {
   kind: "order" | "stock" | "dispatch";
   value: string;
+  /** Render as history rather than as something that needs attention. */
+  neutral?: boolean;
 }) {
   const label =
     kind === "order"
@@ -42,7 +45,7 @@ export function StatusBadge({
         : dispatchLabel(value);
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${toneFor(kind, value)}`}
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${neutral ? tones.neutral : toneFor(kind, value)}`}
     >
       <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
       {label}

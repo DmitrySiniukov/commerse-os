@@ -8,7 +8,8 @@ import { ErrorState, LoadingState } from "../../components/ui/States";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 import { getDashboard, queryKeys } from "../../lib/api/resources";
 import { orderStatusLabel } from "../../lib/format";
-import { decimalToCents, formatMoney } from "../../lib/money";
+import { decimalToChartValue, formatMoney } from "../../lib/money";
+import { pluralize } from "../../lib/validation";
 
 function Kpi({
   label,
@@ -49,7 +50,7 @@ export function DashboardPage() {
   const data = summary.data;
   const chart = data.daily_confirmed.map((point) => ({
     date: point.date.slice(5),
-    cents: decimalToCents(point.value),
+    value: decimalToChartValue(point.value),
     label: formatMoney(point.value),
   }));
   const distribution = Object.entries(data.status_distribution);
@@ -97,9 +98,9 @@ export function DashboardPage() {
                 <LineChart data={chart}>
                   <CartesianGrid stroke="#2b394e" vertical={false} />
                   <XAxis dataKey="date" stroke="#a4b2c7" fontSize={12} />
-                  <YAxis stroke="#a4b2c7" fontSize={12} tickFormatter={(value: number) => `$${Math.round(value / 100)}`} />
+                  <YAxis stroke="#a4b2c7" fontSize={12} tickFormatter={(value: number) => `$${Math.round(value).toLocaleString("en-US")}`} />
                   <Tooltip formatter={(_value, _name, item) => item.payload.label} />
-                  <Line type="monotone" dataKey="cents" name="Confirmed value" stroke="#60a5fa" strokeWidth={2} dot={false} />
+                  <Line type="monotone" dataKey="value" name="Confirmed value" stroke="#60a5fa" strokeWidth={2} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             )}
@@ -107,7 +108,7 @@ export function DashboardPage() {
         </article>
         <article className="rounded-[12px] border border-line bg-surface p-5">
           <h2 className="text-base font-semibold">Order status</h2>
-          <p className="text-xs text-muted">{distributionTotal} orders in 30 days</p>
+          <p className="text-xs text-muted">{pluralize(distributionTotal, "order")} in 30 days</p>
           <ul className="mt-4 space-y-3">
             {distribution.map(([status, count]) => (
               <li key={status}>

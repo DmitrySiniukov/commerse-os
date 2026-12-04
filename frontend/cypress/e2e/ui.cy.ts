@@ -1,9 +1,4 @@
-function assertIsolatedStack() {
-  const baseUrl = Cypress.config("baseUrl") ?? "";
-  if ([":3000", ":8000"].some((port) => baseUrl.includes(port))) {
-    throw new Error(`Browser tests refuse ${baseUrl}. Use the isolated stack.`);
-  }
-}
+import { assertIsolatedStack, startBroker, stopBroker, waitForBrokerHealthy } from "../support/isolated";
 
 function uniqueSku(label: string) {
   return `UI-${label}-${Date.now()}-${Cypress._.random(1000, 9999)}`;
@@ -19,29 +14,6 @@ function createProduct(sku: string, price: string, stock: number) {
       stock_quantity: stock,
     })
     .its("body");
-}
-
-function waitForRabbit(attempts = 30): Cypress.Chainable {
-  return cy
-    .exec("docker inspect -f '{{.State.Health.Status}}' commerse-os-cypress-rabbitmq-1", {
-      failOnNonZeroExit: false,
-    })
-    .then((result) => {
-      if (result.stdout.includes("healthy")) {
-        return;
-      }
-      if (attempts <= 1) {
-        throw new Error(`isolated RabbitMQ did not become healthy: ${result.stdout}`);
-      }
-      return cy
-        .then(
-          () =>
-            new Cypress.Promise((resolve) => {
-              setTimeout(resolve, 1000);
-            }),
-        )
-        .then(() => waitForRabbit(attempts - 1));
-    });
 }
 
 function addLine(sku: string, quantity: string) {
@@ -74,7 +46,7 @@ describe("operations workspace", () => {
     cy.contains("tr", sku).find("[data-cy=product-stock-adjust]").click();
     cy.contains("label", "Quantity change").find("input").clear().type("2");
     cy.contains("button", "Save adjustment").click();
-    cy.contains("tr", sku).should("contain", "6");
+    cy.contains("tr", sku).find("[data-cy=product-stock]").should("have.text", "6");
     cy.contains("tr", sku).find("[data-cy=inventory-history]").click();
     cy.contains("manual_adjustment").should("be.visible");
     cy.contains("button", "Close history").click();
@@ -133,24 +105,39 @@ describe("operations workspace", () => {
     const sku = uniqueSku("AMBIG");
     createProduct(sku, "12.00", 5);
     let dropped = false;
+    const bodies: unknown[] = [];
     cy.intercept("POST", "/api/v1/orders", (request) => {
+      bodies.push(request.body);
       request.continue((response) => {
         if (!dropped) {
           dropped = true;
+          // Hold the lost response so the in-flight state can be observed first.
+          response.setDelay(1500);
           response.send({
             statusCode: 502,
             body: { code: "bad_gateway", message: "The response was lost after the server accepted the order." },
           });
         }
       });
-    });
+    }).as("createOrder");
     cy.visit("/orders/new");
     cy.get("[data-cy=order-customer]").type("Retry Buyer");
     addLine(sku, "2");
     cy.get("[data-cy=order-submit]").click();
-    cy.get("[data-cy=order-submission-ambiguous]", { timeout: 20000 }).should("be.visible");
+    // While the request is in flight the page must not claim an unresolved outcome.
+    cy.get("[data-cy=order-submit]").should("contain", "Submitting");
+    cy.get("[data-cy=order-submission-ambiguous]").should("not.exist");
+    cy.wait("@createOrder").its("response.statusCode").should("eq", 502);
+    cy.get("[data-cy=order-submission-ambiguous]").should("be.visible");
     cy.get("[data-cy=order-submission-retry]").should("be.visible").click();
     cy.get("[data-cy=order-status]", { timeout: 20000 }).should("contain", "Confirmed");
+    // The retry resent the same logical order: same idempotency key, same payload.
+    cy.wrap(bodies).should("have.length", 2);
+    cy.then(() => {
+      const [first, second] = bodies as Array<{ idempotency_key: string }>;
+      expect(first.idempotency_key).to.match(/^[0-9a-f-]{36}$/);
+      expect(second).to.deep.equal(first);
+    });
     cy.request(`/api/v1/products?search=${sku}`).then((found) => {
       expect(found.body.items[0].stock_quantity).to.eq(3);
       const productId = found.body.items[0].id as string;
@@ -168,7 +155,8 @@ describe("operations workspace", () => {
     cy.contains("[data-cy=dashboard-kpi]", "Active products")
       .invoke("text")
       .then((text) => {
-        const before = Number(text.match(/(\d+)/)?.[1]);
+        const count = (value: string) => Number(value.match(/([\d,]+)/)?.[1].replace(/,/g, ""));
+        const before = count(text);
         const sku = uniqueSku("DASH");
         cy.request("POST", "/api/v1/products", {
           sku,
@@ -178,7 +166,9 @@ describe("operations workspace", () => {
           stock_quantity: 2,
         });
         cy.get("[data-cy=dashboard-refresh]").click();
-        cy.contains("[data-cy=dashboard-kpi]", "Active products").should("contain", String(before + 1));
+        cy.contains("[data-cy=dashboard-kpi]", "Active products").should(($kpi) => {
+          expect(count($kpi.text())).to.eq(before + 1);
+        });
       });
   });
 });
@@ -189,23 +179,28 @@ describe("dispatch recovery", () => {
   });
 
   afterEach(() => {
-    cy.exec("docker start commerse-os-cypress-rabbitmq-1", { failOnNonZeroExit: false });
+    // Leave the isolated broker running even if the test failed after stopping it.
+    startBroker();
   });
 
   it("keeps the order and retries dispatch after the isolated broker returns", () => {
     const sku = uniqueSku("RETRY");
     createProduct(sku, "8.00", 4);
-    cy.exec("docker stop commerse-os-cypress-rabbitmq-1", { timeout: 60000 });
+    stopBroker();
     cy.visit("/orders/new");
     cy.get("[data-cy=order-customer]").type("Broker Down");
     addLine(sku, "1");
     cy.get("[data-cy=order-submit]").click();
     cy.get("[data-cy=dispatch-status]", { timeout: 20000 }).should("contain", "Dispatch failed");
     cy.get("[data-cy=order-status]").should("contain", "Pending");
-    cy.exec("docker start commerse-os-cypress-rabbitmq-1", { timeout: 60000 });
-    waitForRabbit();
+    cy.get("[data-cy=dispatch-recovery]").should("contain", "The original order remains saved");
+    startBroker();
+    waitForBrokerHealthy();
     cy.get("[data-cy=order-redispatch]").click();
+    cy.contains("[data-cy=toast]", "Redispatch queued").should("have.attr", "data-tone", "success");
     cy.get("[data-cy=order-status]", { timeout: 30000 }).should("contain", "Confirmed");
+    cy.get("[data-cy=dispatch-recovery]").should("not.exist");
+    cy.get("[data-cy=order-redispatch]").should("not.exist");
     cy.request(`/api/v1/products?search=${sku}`).its("body.items.0.stock_quantity").should("eq", 3);
   });
 });

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { controlClass } from "../../components/ui/Field";
+import { controlClass, filterControlClass } from "../../components/ui/Field";
 import { Pagination } from "../../components/ui/Pagination";
 import { EmptyState, ErrorState, LoadingState } from "../../components/ui/States";
 import { StatusBadge } from "../../components/ui/StatusBadge";
@@ -90,7 +90,7 @@ export function OrdersPage() {
             value={searchDraft}
             onChange={(event) => setSearchDraft(event.target.value)}
           />
-          <select className={controlClass} aria-label="Status" value={query.status} onChange={(event) => update({ status: event.target.value, page: 1 })}>
+          <select className={filterControlClass} aria-label="Status" value={query.status} onChange={(event) => update({ status: event.target.value, page: 1 })}>
             <option value="">All statuses</option>
             <option value="PENDING">Pending</option>
             <option value="CONFIRMED">Confirmed</option>
@@ -98,7 +98,7 @@ export function OrdersPage() {
             <option value="FAILED">Failed</option>
           </select>
           <select
-            className={controlClass}
+            className={filterControlClass}
             aria-label="Sort"
             value={`${query.sort}:${query.direction}`}
             onChange={(event) => {
