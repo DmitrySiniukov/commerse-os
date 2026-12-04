@@ -1,0 +1,21 @@
+---
+description: One-command Compose startup, pinned images, and idempotent init
+globs: compose.yaml,compose.yml,**/Dockerfile,**/nginx.conf,Makefile,.env.example,.github/workflows/**/*.yml,.github/workflows/**/*.yaml,backend/uv.lock,frontend/package-lock.json
+alwaysApply: false
+---
+
+# Infrastructure
+
+`docker compose up --build` must migrate and seed without a hand-written `.env`. API and worker wait for a healthy database and a successful one-shot `init` container. RabbitMQ, Postgres, and Redis have healthchecks. Published ports bind to `127.0.0.1`. Postgres, Redis, and AMQP are not published.
+
+- Pin the image tags from the plan. Do not use `latest`, a floating major tag, or a release candidate. Do not force `platform: linux/amd64`.
+- Images contain the built app. Do not require a source bind mount for the demo.
+- Seed is idempotent and writes final historical stock. A restart must not duplicate rows or deduct stock again.
+- The worker uses prefork, concurrency 2, and prefetch 1. `make down` does not remove volumes.
+- Lock Python with `uv.lock` and npm with `package-lock.json`. CI should call the same `make` gates once those files exist.
+- A clean-start check uses project name `commerse-os-smoke`. Never remove the default project's volumes without approval.
+
+```yaml
+# Bad: image: rabbitmq:latest
+# Good: image: rabbitmq:4.4.1-management-alpine
+```

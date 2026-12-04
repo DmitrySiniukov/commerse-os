@@ -1,0 +1,22 @@
+---
+description: commerse-os scope, sources of truth, and invariants that apply to every change
+alwaysApply: true
+---
+
+# commerse-os
+
+Read `AGENTS.md`, the approved plan (`.cursor/plans/commerse_os_poc_5c8df8a7.plan.md`, later `docs/implementation-plan.md`), and `docs/adr/` before changing behavior. Do not copy the plan into new docs.
+
+- The product name is `commerse-os`. It is a local modular monolith with one FastAPI codebase, a Celery worker, PostgreSQL, RabbitMQ, and Redis.
+- Stay inside the current milestone. Do not add auth, payments, an outbox, WebSockets, microservices, or other items the plan excludes.
+- Stock cannot go negative, orders are all-or-nothing, and the same order cannot deduct stock twice.
+- Commit the order before publishing. Dispatch is `confirmed`, `failed`, or `uncertain`. Duplicate delivery stays safe.
+- Money uses `Decimal` and decimal strings. The server total is authoritative.
+- Redis must not be required for catalog or order operations. PostgreSQL is the source of truth.
+- Demo ports bind to `127.0.0.1`. Do not commit secrets or claim an unverified check passed.
+- Verify with the `Makefile` targets. `make down` must not delete volumes.
+
+```text
+# Bad: mark the milestone done after editing files.
+# Good: run the milestone command, record the exit code, and leave unverified items open.
+```

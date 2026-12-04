@@ -1,0 +1,26 @@
+---
+description: Backend transactions, idempotency, Decimal money, and cache safety
+globs: backend/**/*.py,backend/**/*.toml,backend/alembic.ini
+alwaysApply: false
+---
+
+# Backend
+
+Routers validate and delegate. Services own commits. Use sync SQLAlchemy sessions, `pool_pre_ping=True`, and a new session per request or task. On Celery `worker_process_init`, call `engine.dispose(close=False)`. Close every session in `finally` after rollback on failure.
+
+- Lock the order row, then product rows `ORDER BY id`, inside the processing transaction. Fulfill all lines or reject the order with stock unchanged.
+- Process only `PENDING` for the message `dispatch_attempt`. Record an exhausted technical failure in a new transaction, and only while the order is still `PENDING` on that attempt.
+- Retry transient database and lock errors at most 3 times with backoff. Do not retry insufficient stock. Cap redelivery with `processing_attempts`.
+- Publish after commit, with publisher confirms and an 8-second budget. Do not use a Celery result backend.
+- Same idempotency key plus same fingerprint returns the existing order. A different payload returns 409.
+- Use `Decimal` and `NUMERIC`. Quantize money to `0.01` with `ROUND_HALF_UP`. Reject a negative stock result in the same transaction that writes the movement.
+- Cache only the dashboard summary for 30 seconds. Swallow and log Redis errors. Do not fail a product or order mutation because invalidation failed.
+- Whitelist sort fields. Return safe error text, not tracebacks or broker internals.
+
+```python
+# Bad: publish while the order transaction is still open.
+# Good:
+session.commit()
+dispatch = publish_with_confirm(order_id, attempt)
+record_dispatch_event(order_id, dispatch)
+```

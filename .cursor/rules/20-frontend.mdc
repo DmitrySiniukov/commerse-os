@@ -1,0 +1,21 @@
+---
+description: Frontend TypeScript, server state, idempotency keys, and bounded polling
+globs: frontend/**/*.ts,frontend/**/*.tsx,frontend/**/*.css
+alwaysApply: false
+---
+
+# Frontend
+
+TypeScript is strict. TanStack Query owns server state. Component state and context own UI state. Do not add Redux or another server-state library. Validate forms with Zod and React Hook Form.
+
+- Keep one idempotency key per logical order in state and `sessionStorage`. Reuse it after a network error, timeout, or retry. Create a new key only when the user starts a new order or edits the submitted payload.
+- Poll a pending order every 1 second for 15 seconds, then every 3 seconds. Stop near 60 seconds, or immediately on `CONFIRMED`, `REJECTED`, or `FAILED`. Then show delayed processing, Refresh, and Redispatch.
+- Read dispatch `failed` and `uncertain` from the order API so a reload still shows them.
+- Do not show a terminal status or a new stock figure before the server confirms it.
+- Provide skeletons, empty states, and error states with a retry action. Dialogs, menus, forms, and tables must be keyboard accessible.
+- The demo UI is English, desktop-first, and uses the plan's restrained SaaS styling.
+
+```tsx
+// Bad: const key = crypto.randomUUID() inside submit().
+// Good: reuse draft.idempotencyKey unless the normalized payload changed.
+```

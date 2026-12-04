@@ -1,0 +1,33 @@
+# Hide generated artifacts, local environments, and secrets from agent context.
+# Tests, Alembic migrations, lockfiles, API contracts, and docs stay visible.
+# This file is not secret protection. Do not commit real credentials.
+
+.env
+.env.*
+!.env.example
+
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+.vite/
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+*.log
+.DS_Store
+.idea/
+.vscode/
