@@ -381,51 +381,53 @@ The supervised budget remains about 8–10 hours. The vertical slice order is Co
 
 ## Verification record
 
-Verified code revision: `ca35e60f09e3c5de9c92d80c4dc7c6cf9eee7d44` (4 Dec 2026). The commit after it changes only documentation and screenshots. The release gates and the first three runtime probes ran on a fresh `git clone` of that revision, in disposable Compose projects with their own ports, volumes, and image tags. The `commerse-os` and `commerse-os-cypress` projects were not touched.
+Verified revision: `168baf64e3b8c0fc39b2b626b0eefb24599493e5` (4 Dec 2026). The commit after it adds only this record. Every release gate and runtime probe below, unless marked otherwise, ran on a fresh `git clone` of that revision, in disposable Compose projects (`commerse-os-m5b-*`) with their own ports, volumes, and image tags. The `commerse-os` and `commerse-os-cypress` projects were not touched; a read-only snapshot of both matched the one taken before the remediation began.
+
+### History rewrite before publication
+
+Before the first push, the author and committer email of the 16 local commits after the published `be09eef` was changed to the owner's personal address with `git filter-branch --env-filter`, limited to `origin/main..main`. Each commit kept its tree, message, order, names, and timestamps, so the SHAs changed and the content did not. `be09eef` is unchanged and `main` remains a fast-forward of it. Earlier records named `24aa900` (now `ac561ee`, the audited revision) and `ca35e60` (now `4001067`, the previous verified code revision). The message of `ca99bde` still quotes the old `ca35e60`; messages were left exactly as written.
 
 ### Release gates
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Clean install, ESLint, `tsc --noEmit`, Cypress `tsc`, Vitest, production build on Node 22.23.5 / npm 10.9.9 | `npm ci`, `npm run lint`, `npm run typecheck`, `npx tsc --noEmit -p cypress/tsconfig.json`, `npm test`, `npm run build` (container `node:22.23.5-bookworm`, `CYPRESS_INSTALL_BINARY=0`) | exit 0; Vitest 8 files, 49 tests passed |
+| Clean install, ESLint, `tsc --noEmit`, Cypress `tsc`, Vitest, production build on Node 22.23.5 / npm 10.9.9 | `npm ci`, `npm run lint`, `npm run typecheck`, `npx tsc --noEmit -p cypress/tsconfig.json`, `npm test`, `npm run build` (container `node:22.23.5-bookworm`, `CYPRESS_INSTALL_BINARY=0`) | exit 0; Vitest 8 files, 51 tests passed |
 | Locked Python install, Ruff | `uv sync --locked --group dev`, `ruff check .`, `ruff format --check .` | exit 0; 64 files formatted |
 | Backend static type check | none configured | NOT RUN |
 | Compose configuration | `make compose-config` | exit 0 |
-| Pytest on PostgreSQL, RabbitMQ unreachable | `make test-backend TEST_PROJECT=commerse-os-remed-final-test` | exit 0; 99 passed, 1 skipped (the live broker test, which runs in `make e2e`) |
-| All local gates on the host (Node 25.1.0) | `make check TEST_PROJECT=commerse-os-remed-final-check` | exit 0; Pytest 99 passed, 1 skipped; Vitest 49 passed; build ok |
-| Live broker and separate worker, Cypress API, Cypress browser | `make e2e E2E_PROJECT=commerse-os-remed-final-e2e` (ports 3500, 8500, 15677) | exit 0; live broker test 1 passed; Cypress API 4 of 4 and browser 6 of 6 passed with no retries |
+| Pytest on PostgreSQL, RabbitMQ unreachable | `make test-backend TEST_PROJECT=commerse-os-m5b-test` | exit 0; 99 passed, 1 skipped (the live broker test, which runs in `make e2e`) |
+| All local gates on the host (Node 25.1.0) | `make check TEST_PROJECT=commerse-os-m5b-check` | exit 0; Pytest 99 passed, 1 skipped; Vitest 51 passed; build ok |
+| Live broker and separate worker, Cypress API, Cypress browser | `make e2e E2E_PROJECT=commerse-os-m5b-e2e` (ports 3500, 8500, 15677) | exit 0; `tests/broker/test_live_path.py` 1 passed through a real RabbitMQ and a separate Celery worker; Cypress API 4 of 4 and browser 6 of 6 passed with no retries |
 | Cypress smoke (read-only) against that isolated stack | `npm run cy:smoke` with `CYPRESS_BASE_URL=http://127.0.0.1:3500` | exit 0; 1 of 1 passed |
-| Workflow syntax | `actionlint` 1.7.12 | exit 0; no errors in `.github/workflows/ci.yml` |
+| Workflow syntax | `actionlint` 1.7.12 | exit 0 |
 | Action references | `git ls-remote` of each pinned tag | 6 of 6 resolve to the pinned commit SHAs |
-| Relative documentation links | link checker over all tracked Markdown, run on the documentation commit | 0 broken outside `.cursor/plans/`. The frozen approved plan there has 19 links written relative to the workspace root and is left unchanged. |
+| Documentation links | link and anchor checker over all tracked Markdown | 0 broken outside `.cursor/plans/`, including the release note's links to the `v0.1.0` tag, checked against the local files. The frozen approved plan there has 19 links written relative to the workspace root and is left unchanged. |
 
 ### Runtime probes
 
-These are manual checks on disposable stacks, not part of a test suite. The paused-broker, request-guard, and fail-closed probes ran earlier the same day on the uncommitted working tree. The review fixes made afterward changed IPv6 Host parsing and the Cypress project-name rule; both were tested again (a unit test, and a refused Cypress run with a non-`commerse-os-` project).
+- Clean checkout (`make clean-start`, project `commerse-os-m5b-smoke`, no `.env`): exit 0. The seed loaded 55 products, 100 orders, and 154 movements, recorded the `demo_dataset_v1` marker, and wrote no row dated today or later. `/health/ready`, `/docs`, and the web root returned 200.
+- Seed after a rename: `LMP-HARBOR-005` was renamed to `LMP-HARBOR-006` through the API and the stack was restarted. `init` exited 0 with "demo seed already applied", and there were still 55 products and 100 orders. On `ac561ee` the same steps made `init` fail on `products_pkey` (recorded earlier the same day).
+- RabbitMQ recreate: with the worker stopped, a new order was queued (`orders 1`) on node `rabbit@rabbitmq`. After the broker container was recreated with the same volume, the queue still held 1 message on `rabbit@rabbitmq`. After the worker started, the order was `CONFIRMED` once: stock 113 to 110, 1 movement, 1 confirmation event. On `ac561ee` the node name changed on recreate and the queue was lost (recorded earlier the same day).
+- Not repeated in this run (recorded earlier the same day on the remediation working tree): the paused broker returned `uncertain` after 6.34 s and redispatch then confirmed the order once; the request guard refused a foreign Host and a cross-site state change and accepted a same-origin create; Cypress refuses to touch a broker for an unset, malformed, or mismatched `COMMERSE_E2E_PROJECT`. The IPv6 Host parsing and the Cypress project-name rule changed after those probes and are covered by `backend/tests/test_guard.py` and a refused Cypress run.
 
-- Clean checkout (`make clean-start`, project `commerse-os-remed-final-smoke`): exit 0. The seed loaded 55 products, 100 orders, and 154 movements, recorded the `demo_dataset_v1` marker, and wrote no row dated today or later. `/health/ready` and the web root returned 200.
-- Seed after a rename: `LMP-HARBOR-005` was renamed to `LMP-HARBOR-006` through the API and the stack was restarted. `init` exited 0 with "demo seed already applied". There were still 55 products and 100 orders. On revision `ac561ee` the same steps made `init` fail on `products_pkey`, and the API never started.
-- RabbitMQ recreate: with the worker stopped, a new order was queued (`orders 1`) on node `rabbit@rabbitmq`. The broker container was recreated with the same volume. The queue still held 1 message on `rabbit@rabbitmq`. After the worker started, the order was `CONFIRMED` once: stock 113 to 110, 1 movement, 1 confirmation event. On `ac561ee` the node name changed on recreate and the queue was lost.
-- Paused broker: create returned `uncertain` after 6.34 s. After unpausing, redispatch confirmed the order once.
-- Request guard: a foreign Host got no response from Nginx and a 400 from the API. A cross-site state change got 403. A same-origin create got 201. A NUL search got 422. Swagger (`/docs`) and `/openapi.json` still load through the guard.
-- Fail-closed: Cypress stops before touching a broker when `COMMERSE_E2E_PROJECT` is unset, is not a `commerse-os-<purpose>` name, or names a project whose frontend does not serve the base URL. The Makefile refuses to delete volumes of `commerse-os` or an unnamed project.
+### Mutation tests
 
-### Mutation test
+Backend, in a disposable copy of the clone: `populate_existing` was removed from the worker's order lock (`backend/app/modules/orders/processing.py`). Exit 2. The two stale-object tests failed for the business reason they guard:
 
-In a disposable copy, `populate_existing` was removed from the worker's order lock (`backend/app/modules/orders/processing.py`). The two stale-object tests then failed for the business reason they guard:
+- `test_second_apply_after_confirm_does_not_deduct_again`: "stock was deducted twice".
+- `test_stale_worker_cannot_reject_a_confirmed_order`: "a confirmed order was overwritten".
 
-- `test_second_apply_after_confirm_does_not_deduct_again`: "stock was deducted twice", (6, 2) instead of (8, 6).
-- `test_stale_worker_cannot_reject_a_confirmed_order`: "a confirmed order was overwritten", `REJECTED` instead of `CONFIRMED`.
+`test_manual_adjustment_and_processing_never_oversell`, which does not depend on that line, passed. On the unmodified clone all three passed (exit 0).
 
-`test_manual_adjustment_and_processing_never_oversell`, which does not depend on that line, passed. On the unmodified code all three passed. The repository keeps `populate_existing` on both the lock and the reload.
+Frontend, in the clone: `CreateOrderPage.tsx` from `ca99bde`, before the late-settle fix, failed both cases of "keeps a newer order's key when an abandoned request settles late" (exit 1). A separate check in the working tree removed only the late-success notice, and the accepted case failed. With the fix all 51 Vitest tests pass.
 
 ### Dependency, image, and secret scans
 
-Run on 4 Dec 2026 against the same lockfiles and Dockerfiles as the verified revision. The images were built with `--pull`.
+pip-audit, npm audit, and Trivy ran on 4 Dec 2026 against revision `4001067`. They were not repeated, because nothing they read changed: `git diff --quiet 4001067 168baf6` over `backend/uv.lock`, `backend/pyproject.toml`, `frontend/package.json`, `frontend/package-lock.json`, both Dockerfiles and `.dockerignore` files, every Compose file, `frontend/nginx.conf`, and the workflow reports no difference. The images were built with `--pull`.
 
 - pip-audit 2.10.1 on the exported `uv.lock`: 0 known vulnerabilities (41 runtime packages, 53 with dev tools).
 - `npm audit --package-lock-only`: 0 vulnerabilities (497 packages).
-- gitleaks 8.30.1: 0 findings in all 16 commits of the history and 0 in the working tree.
+- gitleaks 8.30.1, run for this record: 0 findings in the 19 commits reachable from `main` (through `168baf6`) and 0 in the working tree.
 - Trivy 0.76.2, misconfiguration: DS-0002 (the Nginx image starts as root; its worker processes drop privileges) is accepted for this local demo. DS-0026 (no Dockerfile `HEALTHCHECK`) does not apply, because Compose defines the health checks.
 - Trivy 0.76.2, images: every remaining finding is an operating-system package in an official base image, or a Go binary inside the PostgreSQL image. The application's Python and npm dependencies have none.
 
@@ -441,4 +443,4 @@ The base images are already the newest patch tags within their major versions. T
 
 ### Hosted CI
 
-GitHub Actions: NOT RUN. The workflow has not run on GitHub. Its runner setup, the Cypress system packages, and caching are unverified until the first hosted run.
+GitHub Actions: NOT RUN when this record was written. The workflow has not run on GitHub. Its runner setup, the Cypress system packages, and caching are unverified until the first hosted run.
