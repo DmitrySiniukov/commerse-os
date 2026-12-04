@@ -5,14 +5,14 @@ This is the living copy of the approved plan. Checklist items are marked only af
 
 ## Current state
 
-Milestones 1 through 3 are in place. Orders commit as `PENDING`, then the API publishes `orders.process_order` to RabbitMQ. The separate worker confirms or rejects the order. `POST /orders/{id}/retry` republishes a pending or failed order. The dashboard summary is cached in Redis for 30 seconds. The UI is still a shell. The name stays exactly `commerse-os`.
+Milestones 1 through 4 are in place. Orders commit as `PENDING`, then the API publishes `orders.process_order` to RabbitMQ. The separate worker confirms or rejects the order. `POST /orders/{id}/retry` republishes a pending or failed order. The dashboard summary is cached in Redis for 30 seconds. The back office reads those APIs at `/`, `/products`, `/orders`, `/orders/new`, `/orders/:id`, and `/activity`. `GET /api/v1/activity` was added for the activity screen; the approved plan already specified it. The name stays exactly `commerse-os`.
 
-Verified on 4 Dec 2026: `make lint`, `make typecheck`, `make test`, `make build`, `make e2e-smoke`, `make e2e-api`, and `docker compose config` exited 0. Pytest reported 24 passed and 1 skipped without `BROKER_API_URL`; that live-path test passed when pointed at the isolated stack. Cypress smoke reported 1 passed. Cypress API reported 4 passed. A stopped isolated broker returned `dispatch.status=failed` in 0.27 seconds, and retry after RabbitMQ returned confirmed the original order and deducted stock once. Demo data stayed at 55 products, 100 orders, and Harbor Signal Lamp stock 5. `npm ci` succeeds on Node 22's npm 10 and on the host npm 11. The TestClient deprecation warning is gone after adding `httpx2`.
+Verified on 4 Dec 2026: `make check` exited 0 (`make lint`, `make typecheck`, `make test`, `make build`, and `docker compose config`). Pytest reported 26 passed and 1 skipped without `BROKER_API_URL`. The live-path test passed against `http://127.0.0.1:8100`. `make e2e-smoke` passed 1 test. `make e2e-api` passed 4 tests. `make e2e-ui` passed 6 browser tests on the isolated stack, including a real confirm, a rejection, an ambiguous create retried with the same key, and redispatch after that stack's RabbitMQ was stopped and started. Demo data stayed at 55 products, 100 orders, and Harbor Signal Lamp stock 5. `npm ci` succeeds on Node 22's npm 10. The TestClient deprecation warning is gone after adding `httpx2`.
 
 Two image/install adjustments were required for the build to succeed:
 
 - The frontend build stage uses `node:22.23.5-bookworm` instead of `node:22.23.5-alpine`. Same Node patch. Alpine's musl image did not install Vite 8's Rolldown native binding through npm.
-- The image runs `npm install` from `package-lock.json`. `npm ci` on npm 10 rejects this lockfile because a nested `ajv` entry is inconsistent. Host lint, typecheck, and Vitest still pass.
+- The frontend image runs `npm ci`. A direct `ajv` 8 devDependency satisfies the optional peer that conflicted with ESLint's nested `ajv` 6.
 
 The architecture, stack, functional scope, and remaining milestones are unchanged. Do not push unless asked.
 
@@ -323,15 +323,15 @@ Revised checklist:
 
 - [x] Compose starts from a clean tree with pinned images, migrates, and seeds without a hand-written `.env`
 - [x] Products and inventory adjustments persist, and stock cannot go negative
-- [ ] One logical order uses one idempotency key across browser retries
+- [x] One logical order uses one idempotency key across browser retries
 - [x] Concurrent identical creates insert one order
 - [x] Commit-then-publish returns `confirmed`, `failed`, or `uncertain` within 8 seconds
 - [x] A separate concurrency-2 worker processes the task exactly once for stock
 - [x] A stale technical failure cannot overwrite `CONFIRMED` or `REJECTED`
 - [x] Redis loss does not block catalog or order operations
 - [x] Redispatch after the broker is back processes the original pending order
-- [ ] The UI polls on the 1s / 3s / 60s schedule and still shows dispatch errors after reload
-- [ ] Critical tests, the production frontend build, and the README match what was actually run
+- [x] The UI polls on the 1s / 3s / 60s schedule and still shows dispatch errors after reload
+- [x] Critical tests, the production frontend build, and the README match what was actually run
 
 Local commits, one per completed milestone, happen only as implementation proceeds. No force-push and no remote push.
 

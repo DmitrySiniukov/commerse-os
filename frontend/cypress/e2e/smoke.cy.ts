@@ -2,7 +2,8 @@ describe("application smoke", () => {
   it("loads the shell and the seeded catalog through the same origin", () => {
     cy.visit("/");
     cy.get("[data-cy=app-shell]").should("be.visible");
-    cy.get("[data-cy=page-title]").should("contain", "commerse-os");
+    cy.contains("commerse-os").should("be.visible");
+    cy.get("[data-cy=page-title]").should("contain", "Overview");
 
     cy.request("/health/ready").then((response) => {
       expect(response.status).to.eq(200);

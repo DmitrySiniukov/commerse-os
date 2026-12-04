@@ -75,3 +75,15 @@ RabbitMQ delivery is at-least-once. The worker locks the order row and continues
 ## Publication failure
 
 The order transaction commits before publication. If the broker is down, the order stays `PENDING`, the response says `failed` or `uncertain`, and an order event records that outcome. `POST /orders/{id}/retry` advances the attempt and publishes again. There is no transactional outbox. A crash after commit and before a confirmed publish can leave a pending order with no message until someone retries it.
+
+## Back office
+
+```mermaid
+flowchart LR
+  Browser[React back office] --> Nginx
+  Nginx --> API[FastAPI]
+  API --> DB[(PostgreSQL)]
+  API --> Redis[(Redis cache)]
+```
+
+Nginx serves the SPA and proxies `/api/` and `/health/`. Routes are `/`, `/products`, `/orders`, `/orders/new`, `/orders/:id`, and `/activity`. TanStack Query is the server cache. Forms use React Hook Form and Zod. The browser keeps one idempotency key per logical order in `sessionStorage` and reuses the original payload after a network failure. Order detail polls `PENDING` every 1 second for 15 seconds, then every 3 seconds, and stops near 60 seconds or on a terminal status. It does not poll while the document is hidden. Dispatch `confirmed` is shown as "Broker accepted". Dashboard numbers can lag PostgreSQL by the 30-second Redis TTL. `GET /activity` returns only persisted events joined to the order number.

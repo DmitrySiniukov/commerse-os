@@ -12,7 +12,7 @@
 
 COMPOSE ?= docker compose
 
-.PHONY: help up down logs lint lint-backend lint-frontend typecheck test test-backend test-frontend build check smoke e2e e2e-open e2e-smoke e2e-api
+.PHONY: help up down logs lint lint-backend lint-frontend typecheck test test-backend test-frontend build check smoke e2e e2e-open e2e-smoke e2e-api e2e-ui
 
 CYPRESS_PROJECT ?= commerse-os-cypress
 CYPRESS_COMPOSE = COMPOSE_PROJECT_NAME=$(CYPRESS_PROJECT) $(COMPOSE) -f compose.yaml -f compose.cypress.yaml
@@ -31,7 +31,8 @@ help:
 	@echo "  make e2e-open        open Cypress against the demo; read-only use"
 	@echo "  make e2e-smoke       headless Cypress smoke against the running demo"
 	@echo "  make e2e-api         headless Cypress API tests on project $(CYPRESS_PROJECT)"
-	@echo "  make e2e             smoke tests, then isolated API tests"
+	@echo "  make e2e-ui          headless Cypress browser tests on project $(CYPRESS_PROJECT)"
+	@echo "  make e2e             isolated API tests, then isolated browser tests"
 
 up:
 	@test -f compose.yaml || { echo "error: compose.yaml is missing (milestone 1)."; exit 1; }
@@ -94,7 +95,7 @@ smoke:
 e2e-open:
 	npm --prefix frontend run cy:open
 
-e2e: e2e-smoke e2e-api
+e2e: e2e-api e2e-ui
 
 e2e-smoke:
 	curl -fsS --max-time 5 http://127.0.0.1:8000/health/ready >/dev/null
@@ -114,3 +115,17 @@ e2e-api:
 		sleep 2; \
 	done
 	CYPRESS_BASE_URL=http://127.0.0.1:3100 npm --prefix frontend run cy:api
+
+e2e-ui:
+	$(CYPRESS_COMPOSE) up --build -d
+	@i=0; until curl -fsS http://127.0.0.1:8100/health/ready >/dev/null; do \
+		i=$$((i+1)); \
+		if [ $$i -gt 60 ]; then echo "isolated API did not become ready"; exit 1; fi; \
+		sleep 2; \
+	done
+	@i=0; until curl -fsS -o /dev/null http://127.0.0.1:3100/; do \
+		i=$$((i+1)); \
+		if [ $$i -gt 30 ]; then echo "isolated frontend did not become ready"; exit 1; fi; \
+		sleep 2; \
+	done
+	CYPRESS_BASE_URL=http://127.0.0.1:3100 npm --prefix frontend run cy:ui
