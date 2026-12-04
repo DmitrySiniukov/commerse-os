@@ -32,6 +32,9 @@ frontend/cypress/videos/
 frontend/cypress/downloads/
 frontend/cypress/reports/
 
+# Design reference kept on disk. It is not part of the public application.
+design-handoff/
+
 # Local tooling and OS files
 .DS_Store
 *.log

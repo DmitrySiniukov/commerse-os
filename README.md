@@ -1,53 +1,110 @@
 # commerse-os
 
-Local B2B order and inventory demonstration. It is a modular monolith: a React back office, one FastAPI codebase, a Celery worker, PostgreSQL, RabbitMQ, and Redis.
+A local full-stack order and inventory back office. It keeps stock consistent under concurrent orders, processes each order asynchronously, and stays safe when the same message is delivered more than once.
 
-Do not expose this stack to the public internet. It has no authentication. It does not provide exactly-once delivery.
+![Overview](docs/screenshots/01-overview.png)
 
-## Run the demo
+This repository is an engineering portfolio project. It is a local demonstration with no authentication. Do not expose it to a network you do not control.
+
+## Problem and scope
+
+Wholesale operators need one catalog, one stock figure, and one order outcome. A second click, a retried HTTP request, or a redelivered queue message must not sell the same units twice. Payments, accounts, and multiple tenants are out of scope.
+
+## Features
+
+- Product catalog with search, stock adjustments, archive, and movement history.
+- Multi-line orders with a server-calculated total stored as decimal strings.
+- One idempotency key per logical order, including after an ambiguous response.
+- PostgreSQL row locks so an order is confirmed entirely or rejected with stock unchanged.
+- RabbitMQ publication after the order commit, with confirmed, failed, or uncertain outcomes.
+- A separate Celery worker. Duplicate delivery does not deduct stock twice.
+- Manual redispatch for a pending or failed order. Confirmed and rejected orders stay put.
+- A Redis dashboard cache that falls back to PostgreSQL and can be up to 30 seconds stale.
+- Cypress tests against the API and the browser, including a real broker and worker.
+
+## Architecture
+
+The browser talks only to Nginx. Nginx serves the React application and proxies `/api/` and `/health/` to FastAPI. FastAPI commits the order, then publishes `orders.process_order`. Celery consumes that queue and updates PostgreSQL. Redis stores one dashboard summary. The diagrams and the failure window are in [docs/architecture.md](docs/architecture.md).
+
+```mermaid
+flowchart LR
+  browser[Browser] --> nginx[Nginx]
+  nginx --> api[FastAPI]
+  api --> pg[(PostgreSQL)]
+  api --> mq[RabbitMQ]
+  mq --> worker[Celery]
+  worker --> pg
+  api --> redis[(Redis)]
+  worker --> redis
+```
+
+## Stack
+
+Python 3.13, FastAPI, SQLAlchemy, Alembic, Celery, PostgreSQL 16, RabbitMQ 4.4, Redis 7.4, React 19, TypeScript, Vite, TanStack Query, and Cypress. Versions are pinned in Dockerfiles, `uv.lock`, and `package-lock.json`.
+
+## Quick start
+
+Docker is the only required tool.
 
 ```bash
 docker compose up --build
 ```
 
-No `.env` file is required. `make down` stops containers and keeps the database volume.
+No `.env` file is required. `make down` stops the demo and keeps its volumes.
 
-- App: http://127.0.0.1:3000
+- Application: http://127.0.0.1:3000
 - API docs: http://127.0.0.1:8000/docs
 - RabbitMQ management: http://127.0.0.1:15672 (`commerse` / `commerse-demo`)
 
-Seeded SKU `LMP-HARBOR-005` has 5 units. Restarting does not insert the seed again.
+Seeded SKU `LMP-HARBOR-005` has 5 units. Starting the stack again does not insert the seed a second time.
 
-Creating an order commits it as `PENDING`, then publishes `orders.process_order` to RabbitMQ. A publisher confirm means the broker accepted the message. The worker locks the order and the product rows, then confirms the whole order or rejects it without changing stock. The same task can be delivered more than once; a second delivery does not deduct stock again. If publication fails or is uncertain, the order stays pending and `POST /api/v1/orders/{id}/retry` publishes a new attempt. A crash after the database commit and before a confirmed publish can leave a pending order with no message. There is no outbox.
+PostgreSQL, Redis, and AMQP are not published to the host. The published ports bind to `127.0.0.1`.
 
-`GET /api/v1/dashboard/summary` reads Redis for 30 seconds and falls back to PostgreSQL. Cache deletion happens after a successful commit. A Redis outage does not undo that commit. The cache can be stale for up to 30 seconds if a deletion is missed. The overview says so. Refreshing the page asks the API again; it does not bypass a still-valid Redis entry.
+## Testing
 
-`GET /api/v1/activity` lists persisted order events with the order number. Filters are `order_id` and `event_type`.
+| Check | Command |
+| --- | --- |
+| Lint, types, Pytest, Vitest, production build, Compose config | `make check` |
+| Read-only demo smoke | `make e2e-smoke` |
+| Isolated API tests | `make e2e-api` |
+| Isolated browser tests | `make e2e-ui` |
+| API tests, then browser tests | `make e2e` |
+| Live broker path | `cd backend && BROKER_API_URL=http://127.0.0.1:8100 uv run --group dev pytest tests/broker/test_live_path.py` |
 
-The back office is served by Nginx at `/`, `/products`, `/orders`, `/orders/new`, `/orders/:id`, and `/activity`. TanStack Query holds server data. A logical order keeps one idempotency key in `sessionStorage`. A network failure or an uncertain response retries that same key and payload. A changed payload after an ambiguous response asks before starting a new key. Order detail polls a pending order every second for 15 seconds, then every 3 seconds, and stops around 60 seconds or as soon as the status is terminal. Polling pauses while the tab is hidden. `Broker accepted` means the broker took the message. It is not an order confirmation. Confirmed and rejected orders cannot be redispatched.
+Pytest uses a `commerse_test` database and refuses any other name. Cypress API and browser tests use Compose project `commerse-os-cypress` on ports 3100 and 8100. They do not delete the demo volumes.
 
-## Tests
+A clean startup that must not touch the demo uses project `commerse-os-smoke` and [compose.smoke.yaml](compose.smoke.yaml), on ports 3200 and 8200. Only that project may be removed with `down -v`.
 
-| Layer | What it proves | Command |
-| --- | --- | --- |
-| Pytest | PostgreSQL constraints, transactions, idempotency | `make test` |
-| Vitest | Component behavior | included in `make test` |
-| Cypress smoke | Read-only demo shell and seeded catalog | `make e2e-smoke` |
-| Cypress API | Product, inventory, and order contracts on an isolated stack | `make e2e-api` |
-| Cypress browser | Product, order, dashboard, and redispatch journeys on that same stack | `make e2e-ui` |
+GitHub Actions workflow: [.github/workflows/ci.yml](.github/workflows/ci.yml). It is continuous integration only. Hosted Actions has not run until these commits are pushed.
 
-Pytest integration tests use a `commerse_test` database on the demo Postgres server. They refuse any other database name. They do not truncate the demo database `commerse`.
+## Engineering decisions
 
-`make e2e-smoke` reads the demo at http://127.0.0.1:3000. The demo stack must already be up.
+- PostgreSQL is the source of truth. Stock cannot go negative, and an order is all-or-nothing.
+- The worker locks the order, reloads that row, then locks products in id order.
+- RabbitMQ is at-least-once. Idempotency is the business effect, not a claim of exactly-once delivery.
+- The API commits the order before it publishes. If publication fails, the pending order can be retried. There is no outbox.
+- The browser reuses one idempotency key until the user explicitly starts another order.
+- Redis is a 30-second cache. A cache miss or a cache outage reads PostgreSQL. A cache error does not roll back a committed change.
+- The API and the worker are separate processes from one codebase.
+- Review and verification agents checked the implementation independently of the coding session. See [docs/case-study.md](docs/case-study.md).
 
-`make e2e-api` and `make e2e-ui` start Compose project `commerse-os-cypress` from [compose.cypress.yaml](compose.cypress.yaml) on http://127.0.0.1:3100. That project has its own volumes. The commands do not delete volumes. Do not point those tests at port 3000. `make e2e` runs the isolated API suite and then the isolated browser suite. The live broker test is `BROKER_API_URL=http://127.0.0.1:8100 uv run --group dev pytest tests/broker/test_live_path.py` from `backend/`.
+## Limitations
 
-Interactive Cypress, against the demo:
+- A crash after commit and before a confirmed publish can leave a pending order with no message. Recovery is manual redispatch.
+- If PostgreSQL is down when a final technical failure is recorded, that `FAILED` row is not written.
+- Dashboard figures can lag the database by up to 30 seconds.
+- There is no authentication, payments, or multi-tenancy. Demo credentials are in Compose and `.env.example` only.
+- Confirmed order value is not collected revenue.
 
-```bash
-make e2e-open
-```
+## Repository
 
-`CYPRESS_BASE_URL` overrides the Cypress base URL. Headless runs use the Electron browser installed with the Cypress package. Cypress is installed in the frontend build image so Vite can build, and it is not copied into the Nginx runtime image.
+- `backend/` FastAPI, Celery, Alembic, Pytest
+- `frontend/` React back office, Vitest, Cypress
+- `docs/` architecture, decisions, case study, and screenshots
+- `.github/workflows/ci.yml` quality and integration checks
 
-GitHub Actions and release screenshots are still ahead.
+## Later
+
+Authentication, a transactional outbox, and hosted continuous integration on GitHub are the next decisions. They are not part of this release candidate.
+
+Screenshots of the running application are in [docs/screenshots](docs/screenshots/README.md).
