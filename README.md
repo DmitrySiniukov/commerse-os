@@ -1,5 +1,8 @@
 # commerse-os
 
+[![CI](https://github.com/DmitrySiniukov/commerse-os/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DmitrySiniukov/commerse-os/actions/workflows/ci.yml?query=branch%3Amain)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A local full-stack order and inventory back office. It keeps stock consistent under concurrent orders, processes each order asynchronously in a separate worker, and stays safe when the same message is delivered more than once.
 
 ![Overview dashboard with confirmed value, order counts, and low-stock products](docs/screenshots/01-overview.png)
