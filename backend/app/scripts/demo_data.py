@@ -101,6 +101,11 @@ def _stable_id(kind: str, key: str) -> uuid.UUID:
     return uuid.uuid5(NAMESPACE, f"{kind}:{key}")
 
 
+def stable_product_id(sku: str) -> uuid.UUID:
+    """The fixed id a catalog product gets. It does not change if the SKU is edited."""
+    return _stable_id("product", sku)
+
+
 @dataclass(frozen=True)
 class DemoProduct:
     id: uuid.UUID
@@ -240,12 +245,15 @@ def build_demo_dataset(now: datetime) -> DemoDataset:
     scarce = [
         product for product in products if product.initial_stock <= 5 and product.sku != HARBOR_SKU
     ]
-    start = now - timedelta(days=29)
+    # History covers the 30 days before today. The latest possible stamp is
+    # yesterday at 17:59 (plus one second for the outcome event), so no seeded row is
+    # ever dated after the moment of seeding.
+    day_zero = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=30)
     orders: list[DemoOrder] = []
     movements: list[DemoMovement] = []
 
     def stamp(index: int) -> datetime:
-        return start + timedelta(
+        return day_zero + timedelta(
             days=index % 30,
             hours=rng.randrange(8, 18),
             minutes=rng.randrange(0, 60),

@@ -1,5 +1,7 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+
+import pytest
 
 from app.scripts.demo_data import HARBOR_SKU, build_demo_dataset
 
@@ -42,3 +44,24 @@ def test_demo_dataset_is_deterministic_and_consistent() -> None:
         assert all(item.quantity > 0 for item in order.items)
         for item in order.items:
             assert products[item.product_id].price == item.unit_price
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        datetime(2026, 12, 4, 0, 0, 30, tzinfo=UTC),
+        datetime(2026, 12, 4, 7, 59, tzinfo=UTC),
+        datetime(2026, 12, 4, 12, 0, tzinfo=UTC),
+        datetime(2026, 12, 4, 23, 59, 59, tzinfo=UTC),
+    ],
+)
+def test_demo_history_is_never_in_the_future(now: datetime) -> None:
+    dataset = build_demo_dataset(now)
+    stamps = [order.created_at for order in dataset.orders]
+    stamps += [event.created_at for order in dataset.orders for event in order.events]
+    stamps += [movement.created_at for movement in dataset.movements]
+    assert max(stamps) < now
+    assert min(stamps) >= now - timedelta(days=31)
+    # Thirty distinct days of history, all before today.
+    assert len({stamp.date() for stamp in stamps}) == 30
+    assert all(stamp.date() < now.date() for stamp in stamps)
