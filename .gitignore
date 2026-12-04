@@ -27,6 +27,10 @@ coverage/
 playwright-report/
 test-results/
 blob-report/
+frontend/cypress/screenshots/
+frontend/cypress/videos/
+frontend/cypress/downloads/
+frontend/cypress/reports/
 
 # Local tooling and OS files
 .DS_Store

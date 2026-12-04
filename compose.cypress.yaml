@@ -1,0 +1,12 @@
+# Isolated ports for Cypress API tests. Use with COMPOSE_PROJECT_NAME=commerse-os-cypress.
+# This file does not change the default demo project.
+services:
+  frontend:
+    ports: !override
+      - "127.0.0.1:3100:80"
+  api:
+    ports: !override
+      - "127.0.0.1:8100:8000"
+  rabbitmq:
+    ports: !override
+      - "127.0.0.1:15673:15672"

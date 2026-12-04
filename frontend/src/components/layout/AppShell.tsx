@@ -36,7 +36,7 @@ function NavItems({ className }: { className: string }) {
 
 export function AppShell() {
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
+    <div className="min-h-screen bg-slate-100 text-slate-900" data-cy="app-shell">
       <div className="flex min-h-screen flex-col md:flex-row">
         <aside className="bg-slate-950 text-slate-300 md:flex md:w-60 md:shrink-0 md:flex-col">
           <div className="px-5 py-4 text-lg font-semibold text-white md:py-6">commerse-os</div>
@@ -63,7 +63,9 @@ export function AppShell() {
 export function PlaceholderPage({ title, body }: { title: string; body: string }) {
   return (
     <section className="mx-auto max-w-3xl">
-      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+      <h1 className="text-2xl font-semibold tracking-tight" data-cy="page-title">
+        {title}
+      </h1>
       <p className="mt-3 text-slate-600">{body}</p>
     </section>
   );

@@ -1,0 +1,24 @@
+---
+description: Pytest, Vitest, and Cypress testing standards
+globs: backend/tests/**/*.py,frontend/src/**/*.test.ts,frontend/src/**/*.test.tsx,frontend/cypress/**/*.ts,frontend/cypress/**/*.tsx,frontend/cypress.config.ts
+alwaysApply: false
+---
+
+# Testing
+
+Test observable behavior. Do not weaken or delete a failing assertion to make a gate pass.
+
+- Pytest proves database constraints, locks, transactions, and concurrency against PostgreSQL. The database name must be `commerse_test` or the isolated Cypress database. Do not point those tests at the demo database.
+- Vitest and Testing Library cover component behavior. Cypress covers the running app.
+- Cypress smoke tests may read the demo at `http://127.0.0.1:3000`. Tests that create orders or change stock use `COMPOSE_PROJECT_NAME=commerse-os-cypress` and `CYPRESS_BASE_URL=http://127.0.0.1:3100`.
+- Prefer `data-cy` for UI actions. Use semantic roles for text and labels. Do not select generated CSS classes or DOM depth.
+- Do not use `cy.wait(number)`. Wait on `cy.intercept()` aliases or visible UI.
+- In a real end-to-end test, `cy.intercept()` may spy on the network. Do not stub the API response for that flow.
+- A mocked UI test must be named and filed separately from `cypress/e2e`.
+- Use unique SKUs and customer names. Do not truncate the demo database or remove its volumes.
+- Report the command and exit code. A test that did not run did not pass.
+
+```ts
+// Bad: cy.wait(2000); cy.get(".bg-blue-600")
+// Good: cy.get("[data-cy=page-title]").should("contain", "commerse-os")
+```

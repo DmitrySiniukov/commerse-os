@@ -5,9 +5,9 @@ This is the living copy of the approved plan. Checklist items are marked only af
 
 ## Current state
 
-Milestone 1 is in place. `docker compose up --build` migrates the database, seeds 55 products and 100 orders, and serves `/health/ready` plus the scaffold SPA. Product, order, and worker business logic are still later milestones. The name stays exactly `commerse-os`.
+Milestones 1 and 2 are in place. `docker compose up --build` migrates the database, seeds 55 products and 100 orders, and serves `/health/ready` plus the scaffold SPA. The API now creates and lists products, adjusts inventory, and creates orders. New orders stay `PENDING` with dispatch `not_dispatched` because RabbitMQ publication is milestone 3. The name stays exactly `commerse-os`.
 
-Verified on 4 Dec 2026: `make smoke`, `make lint`, `make typecheck`, and `make test` exited 0. Readiness returned postgres, redis, and rabbitmq `ok`. `LMP-HARBOR-005` stock is 5. A second seed run logged `demo seed already applied` and left the row counts unchanged. The Celery worker is connected with concurrency 2 and no result backend. It does not register `process_order` yet.
+Verified on 4 Dec 2026: `make lint`, `make typecheck`, `make test`, `make build`, `make e2e-smoke`, and the isolated `cy:api` suite exited 0. Pytest reported 16 passed. Cypress smoke reported 1 passed. Cypress API reported 2 passed. Demo data stayed at 55 products, 100 orders, and Harbor Signal Lamp stock 5 after the test runs. Readiness returned postgres, redis, and rabbitmq `ok`. The Celery worker is connected with concurrency 2 and no result backend. It does not register `process_order` yet.
 
 Two image/install adjustments were required for the build to succeed:
 
@@ -33,7 +33,7 @@ These defaults keep the POC inside the spec. They are not extra product scope.
 - Compose defaults live in [compose.yaml](compose.yaml), so `docker compose up --build` needs no `.env`. [.env.example](.env.example) documents the same demo-only values. Published ports bind to `127.0.0.1`.
 - Dependency locks: `uv.lock` for Python and `package-lock.json` for npm. Image tags are the patch pins below, never `latest`, a floating major, a release candidate, or an experimental build.
 - Local worker concurrency is 2. Prefetch is 1. Pool is prefork.
-- Theme switching, extra charts, rich activity filters, URL-synced filters, motion, and Playwright are optional and are dropped in that order if time runs out. Correctness, the broker path, and one-command startup are not dropped.
+- Theme switching, extra charts, rich activity filters, URL-synced filters, and motion are optional and are dropped in that order if time runs out. Correctness, the broker path, and one-command startup are not dropped. Cypress replaces Playwright for browser and API-level end-to-end checks.
 
 ## Architecture
 
@@ -307,24 +307,24 @@ CI in [.github/workflows/ci.yml](.github/workflows/ci.yml): Ruff, pytest with Po
 
 Frontend also keeps the production build, Zod form tests, and an order status rendering test.
 
-Manual smoke, required before calling the release done: clean `docker compose up --build`, check seed and dashboard, adjust stock, place a multi-item order, watch `PENDING` become terminal, confirm stock and metrics, reject an order for `LMP-HARBOR-005` without partial deduction, restart and confirm no duplicate seed. Browser verification uses the running app. Screenshots in [docs/screenshots](docs/screenshots) are captured only after that smoke test. Playwright is optional.
+Manual smoke, required before calling the release done: clean `docker compose up --build`, check seed and dashboard, adjust stock, place a multi-item order, watch `PENDING` become terminal, confirm stock and metrics, reject an order for `LMP-HARBOR-005` without partial deduction, restart and confirm no duplicate seed. Browser verification uses the running app. Screenshots in [docs/screenshots](docs/screenshots) are captured only after that smoke test. Cypress is the browser and same-origin API runner. `make e2e-smoke` reads the demo. `make e2e-api` uses project `commerse-os-cypress` and does not delete demo volumes.
 
 ## Milestones and exit checks
 
 Work in this order. Each milestone is verified before the next one starts. If time runs short, simplify optional UI before cutting a correctness or startup requirement.
 
 1. Foundation. Pinned Compose stack, health endpoints, fork-safe engine, migration including attempt columns, and idempotent seed. Exit when `docker compose up --build` serves `/health/ready` and seeded products are readable.
-2. Core backend. Product catalog, inventory adjustments, order create/list/get, validation, pagination, and idempotency, including the concurrent same-key HTTP test. Exit when those API tests pass on PostgreSQL.
-3. Background processing. Publisher confirms and the bounded publish budget, prefork worker at concurrency 2, transactional stock processing, attempt-scoped failure handling, redispatch, dashboard cache, and Redis-down fallback. Exit when the live RabbitMQ worker test confirms or rejects an order and the stale-failure and negative-stock races pass.
-4. Frontend. Shell and all six routes on live API data, one key per logical order, bounded polling, reload-safe dispatch errors, and the visual system above. Exit when a multi-item order can be created in the browser and the UI shows the worker result.
-5. Quality and release. Remaining acceptance tests, CI, responsive pass, Compose smoke test, [README.md](README.md), and [docs/architecture.md](docs/architecture.md). Exit when the definition of done is checked against observed behavior. Anything not verified stays listed as unverified.
+2. Core backend plus the Cypress foundation. Product catalog, inventory adjustments, order create/list/get, validation, pagination, and idempotency, including the concurrent same-key HTTP test. Cypress is installed with a read-only demo smoke test and API tests that run on an isolated Compose project. Exit when those API tests pass on PostgreSQL and the Cypress commands that exist have been run. Publication stays `not_dispatched` until milestone 3.
+3. Background processing and API-level integration. Publisher confirms and the bounded publish budget, prefork worker at concurrency 2, transactional stock processing, attempt-scoped failure handling, redispatch, dashboard cache, and Redis-down fallback. Cover the live RabbitMQ, Celery, PostgreSQL, and Redis behavior with integration tests. Exit when a separate worker confirms or rejects an order and the stale-failure and negative-stock races pass.
+4. Frontend and browser journeys. Shell and all six routes on live API data, one key per logical order, bounded polling, reload-safe dispatch errors, and the visual system above. Cypress covers the critical user journeys that the UI actually implements.
+5. Quality and release. Cypress regression suite, GitHub Actions, responsive pass, Compose smoke test, and [docs/architecture.md](docs/architecture.md). Exit when the definition of done is checked against observed behavior. Anything not verified stays listed as unverified.
 
 Revised checklist:
 
 - [x] Compose starts from a clean tree with pinned images, migrates, and seeds without a hand-written `.env`
-- [ ] Products and inventory adjustments persist, and stock cannot go negative
+- [x] Products and inventory adjustments persist, and stock cannot go negative
 - [ ] One logical order uses one idempotency key across browser retries
-- [ ] Concurrent identical creates insert one order
+- [x] Concurrent identical creates insert one order
 - [ ] Commit-then-publish returns `confirmed`, `failed`, or `uncertain` within 8 seconds
 - [ ] A separate concurrency-2 worker processes the task exactly once for stock
 - [ ] A stale technical failure cannot overwrite `CONFIRMED` or `REJECTED`
@@ -339,7 +339,7 @@ Local commits, one per completed milestone, happen only as implementation procee
 
 Mandatory: catalog and orders, PostgreSQL, migrations, seed, RabbitMQ 4.4, Celery, publisher confirms, atomic idempotent stock processing, attempt-scoped failure handling, Redis dashboard cache with a database fallback, the acceptance checks above, frontend typecheck and production build, one-command Compose, README, and architecture doc.
 
-Optional, cut in this order: theme switch, extra charts, advanced activity filters, URL-synced table state, animation, Playwright.
+Optional, cut in this order: theme switch, extra charts, advanced activity filters, URL-synced table state, animation.
 
 ## Risks
 

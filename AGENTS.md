@@ -17,7 +17,7 @@ If a chat, rule, or skill conflicts with the plan or an ADR, the plan and ADRs w
 - Build one milestone at a time and keep a working vertical slice: Compose and database, catalog and inventory, asynchronous orders, the React UI, then correctness tests and documentation.
 - Put transaction boundaries and business rules in service functions. Keep HTTP handlers thin.
 - Prefer a failing check over a prompt that claims the check passed.
-- Cut optional UI (theme, extra charts, advanced filters, URL-synced filters, animation, Playwright) before cutting correctness, startup, or the broker path.
+- Cut optional UI (theme, extra charts, advanced filters, URL-synced filters, animation) before cutting correctness, startup, or the broker path.
 - Do not expand the product. The plan lists what is out of scope.
 
 ## Development and verification
@@ -57,7 +57,9 @@ Details live in `.cursor/rules/`.
 
 Concurrency and transaction tests use PostgreSQL and separate sessions, not SQLite. At least one integration test or the Docker smoke path must use RabbitMQ and a separate Celery worker, not eager mode.
 
-Required behavior is listed in the plan's test section: catalog validation, server-side totals, idempotent and concurrent creates, all-or-nothing stock, duplicate delivery, stale failure handling, Redis loss, bounded publish failure, and redispatch after the broker returns. The frontend keeps a same-key retry test, status rendering, `tsc --noEmit`, and a production build.
+Pytest owns database behavior. Vitest and Testing Library own component behavior. Cypress owns the running browser and same-origin API. `make e2e-smoke` reads the demo. `make e2e-api` uses Compose project `commerse-os-cypress` and must not truncate or delete the demo volumes.
+
+Required behavior is listed in the plan's test section: catalog validation, server-side totals, idempotent and concurrent creates, all-or-nothing stock, duplicate delivery, stale failure handling, Redis loss, bounded publish failure, and redispatch after the broker returns. The frontend keeps a same-key retry test, status rendering, `tsc --noEmit`, a production build, and Cypress coverage for the behavior that exists.
 
 Do not delete or weaken a test to make a gate pass. Do not mock the behavior a test was added to prove.
 

@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -49,7 +50,12 @@ class Order(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
     )
-    order_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    order_number: Mapped[str] = mapped_column(
+        String(32),
+        unique=True,
+        nullable=False,
+        server_default=text("'ORD-' || lpad(nextval('order_number_seq')::text, 6, '0')"),
+    )
     idempotency_key: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), unique=True, nullable=False
     )

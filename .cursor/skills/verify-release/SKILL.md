@@ -32,6 +32,7 @@ COMPOSE_PROJECT_NAME=commerse-os-smoke docker compose down -v
 - Broker: publication returns `confirmed`, `failed`, or `uncertain` within 8 seconds. After RabbitMQ is available, redispatch processes the original pending order. Eager mode does not count as this check.
 - Redis: the dashboard summary is cached, and product and order writes still succeed when Redis is unreachable.
 - UI: the browser shows live data, pending polling stops on a terminal status or around 60 seconds, and a dispatch error is still visible after reload.
+- Cypress: `make e2e-smoke` against the demo, then `make e2e-api` against Compose project `commerse-os-cypress`. Do not run `docker compose down -v` on the demo project. Stopping the Cypress project must omit `-v` unless the user approves deleting those volumes.
 - Docs: `README.md` and `docs/architecture.md` match the running system. Do not invent screenshots, metrics, or test results.
 
 ## Report
