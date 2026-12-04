@@ -5,10 +5,12 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.api.text import MAX_PAGE
 from app.core.database import get_db
 from app.modules.orders import service
 from app.modules.orders.models import Order, OrderStatus
 from app.modules.orders.schemas import (
+    DispatchRead,
     OrderCreate,
     OrderEventPage,
     OrderEventRead,
@@ -36,7 +38,7 @@ def _summary(order: Order) -> OrderSummary:
     )
 
 
-def _detail(session: Session, order: Order) -> OrderRead:
+def _detail(session: Session, order: Order, outcome: DispatchRead | None = None) -> OrderRead:
     items = [
         OrderItemRead(
             id=item.id,
@@ -56,7 +58,8 @@ def _detail(session: Session, order: Order) -> OrderRead:
     return OrderRead(
         **summary.model_dump(),
         idempotency_key=order.idempotency_key,
-        dispatch=service.dispatch_for(order, events),
+        # A create or retry response reports that request's own publication outcome.
+        dispatch=outcome if outcome is not None else service.dispatch_for(order, events),
         items=items,
         events=events,
     )
@@ -64,9 +67,9 @@ def _detail(session: Session, order: Order) -> OrderRead:
 
 @router.get("", response_model=OrderPage)
 def list_orders(
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
-    search: str | None = None,
+    search: Annotated[str | None, Query(max_length=200)] = None,
     status: OrderStatus | None = None,
     sort: OrderSort = "created_at",
     direction: SortDirection = "desc",
@@ -91,8 +94,8 @@ def list_orders(
 
 @router.post("")
 def create_order(payload: OrderCreate, db: Session = Depends(get_db)) -> JSONResponse:
-    order, created = service.create_order(db, payload)
-    body = _detail(db, order)
+    order, created, outcome = service.create_order(db, payload)
+    body = _detail(db, order, outcome)
     return JSONResponse(
         status_code=202 if created else 200,
         content=body.model_dump(mode="json"),
@@ -107,7 +110,7 @@ def get_order(order_id: uuid.UUID, db: Session = Depends(get_db)) -> OrderRead:
 @router.get("/{order_id}/events", response_model=OrderEventPage)
 def list_events(
     order_id: uuid.UUID,
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     db: Session = Depends(get_db),
 ) -> OrderEventPage:
@@ -122,6 +125,6 @@ def list_events(
 
 @router.post("/{order_id}/retry")
 def retry_order(order_id: uuid.UUID, db: Session = Depends(get_db)) -> JSONResponse:
-    order = service.redispatch(db, order_id)
-    body = _detail(db, order)
+    order, outcome = service.redispatch(db, order_id)
+    body = _detail(db, order, outcome)
     return JSONResponse(status_code=202, content=body.model_dump(mode="json"))

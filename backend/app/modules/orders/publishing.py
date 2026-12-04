@@ -14,6 +14,10 @@ from app.modules.orders.schemas import DispatchRead
 logger = logging.getLogger(__name__)
 
 PUBLISH_BUDGET_SECONDS = 8
+# Passed with each publish. Celery forwards it to py-amqp's basic_publish_confirm, so a
+# publish on an established connection stops waiting for a confirm after this long.
+# A broker_transport_options "confirm_timeout" is not read by kombu or py-amqp.
+PUBLISH_CONFIRM_TIMEOUT_SECONDS = 3.0
 _FAILED = "The order was saved but could not be queued. Use retry to dispatch it."
 _UNCERTAIN = (
     "The order was saved but queue confirmation was not received. Use retry if it stays pending."
@@ -26,6 +30,7 @@ def _send(order_id: uuid.UUID, attempt: int) -> None:
     process_order_task.apply_async(
         kwargs={"order_id": str(order_id), "dispatch_attempt": attempt},
         queue="orders",
+        confirm_timeout=PUBLISH_CONFIRM_TIMEOUT_SECONDS,
         retry=True,
         retry_policy={
             "max_retries": 2,

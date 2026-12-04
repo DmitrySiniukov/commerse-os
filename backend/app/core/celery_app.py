@@ -22,10 +22,12 @@ celery_app.conf.update(
     broker_connection_retry_on_startup=True,
     broker_connection_timeout=2,
     worker_prefetch_multiplier=1,
+    # Keep the root handler from configure_logging(), so worker logs carry the same
+    # key=value fields (order_id, attempt) as the API. Celery would otherwise replace it.
+    worker_hijack_root_logger=False,
     task_queues=(Queue("orders", durable=True),),
     broker_transport_options={
         "confirm_publish": True,
-        "confirm_timeout": 3.0,
         "max_retries": 2,
         "interval_start": 0,
         "interval_step": 0.2,
