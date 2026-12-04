@@ -10,7 +10,7 @@ Test observable behavior. Do not weaken or delete a failing assertion to make a 
 
 - Pytest proves database constraints, locks, transactions, and concurrency against PostgreSQL. The database name must be `commerse_test` or the isolated Cypress database. Do not point those tests at the demo database.
 - Vitest and Testing Library cover component behavior. Cypress covers the running app.
-- Cypress smoke tests may read the demo at `http://127.0.0.1:3000`. Tests that create orders or change stock use `COMPOSE_PROJECT_NAME=commerse-os-cypress` and `CYPRESS_BASE_URL=http://127.0.0.1:3100`.
+- Cypress smoke tests may read the demo at `http://127.0.0.1:3000`. Tests that create orders or change stock run through `make e2e-api` and `make e2e-ui`, which use Compose project `commerse-os-cypress`, set `COMMERSE_E2E_PROJECT`, and point `CYPRESS_BASE_URL` at `http://127.0.0.1:3100`. Pytest runs through `make test-backend` in project `commerse-os-test`.
 - Prefer `data-cy` for UI actions. Use semantic roles for text and labels. Do not select generated CSS classes or DOM depth.
 - Do not use `cy.wait(number)`. Wait on `cy.intercept()` aliases or visible UI.
 - In a real end-to-end test, `cy.intercept()` may spy on the network. Do not stub the API response for that flow.

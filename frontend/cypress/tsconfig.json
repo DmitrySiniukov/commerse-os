@@ -5,6 +5,7 @@
     "types": ["cypress"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "moduleDetection": "force",
     "strict": true,
     "noEmit": true,
     "isolatedModules": true,

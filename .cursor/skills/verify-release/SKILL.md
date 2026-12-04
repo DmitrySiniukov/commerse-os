@@ -15,14 +15,14 @@ Run `make check` when the backend and frontend toolchains exist. Until they do, 
 
 Use the default Compose project for the demo. `make up` builds and starts it. `make smoke` only probes a stack that is already up. It does not create or delete volumes.
 
-For a destructive or clean-start check, use an isolated project and leave the demo volumes alone:
+For a destructive or clean-start check, use an isolated project and leave the demo volumes alone. The Makefile passes `-p commerse-os-smoke`, the smoke overlay's ports (3200, 8200, 15674), and that project's own image tags:
 
 ```bash
-COMPOSE_PROJECT_NAME=commerse-os-smoke docker compose up --build -d
-COMPOSE_PROJECT_NAME=commerse-os-smoke docker compose down -v
+make clean-start
+make clean-start-down
 ```
 
-`down -v` is allowed only for `commerse-os-smoke`. Never run it against the default project unless the user approves that deletion.
+Do not run `docker compose` with only `COMPOSE_PROJECT_NAME` set for this check: without the overlay it would publish the demo's ports and overwrite the demo's image tags. Never run `down -v` against the default project unless the user approves that deletion.
 
 ## What to observe
 
@@ -32,7 +32,7 @@ COMPOSE_PROJECT_NAME=commerse-os-smoke docker compose down -v
 - Broker: publication returns `confirmed`, `failed`, or `uncertain` within 8 seconds. After RabbitMQ is available, redispatch processes the original pending order. Eager mode does not count as this check.
 - Redis: the dashboard summary is cached, and product and order writes still succeed when Redis is unreachable.
 - UI: the browser shows live data, pending polling stops on a terminal status or around 60 seconds, and a dispatch error is still visible after reload.
-- Cypress: `make e2e-smoke` against the demo, then `make e2e-api` against Compose project `commerse-os-cypress`. Do not run `docker compose down -v` on the demo project. Stopping the Cypress project must omit `-v` unless the user approves deleting those volumes.
+- Cypress: `make e2e-smoke` against the demo, then `make e2e` (live broker test, Cypress API and browser suites) against Compose project `commerse-os-cypress`. Do not run `docker compose down -v` on the demo project. `make e2e-down` deletes the Cypress project's volumes; run it only in CI or when the user approves. A separate project and ports can be passed, for example `make e2e E2E_PROJECT=commerse-os-check E2E_WEB_PORT=3500 E2E_API_PORT=8500 E2E_RABBITMQ_PORT=15677`.
 - Docs: `README.md` and `docs/architecture.md` match the running system. Do not invent screenshots, metrics, or test results.
 
 ## Report

@@ -1,5 +1,9 @@
 name: commerse-os
 
+# Requires Docker Compose 2.24.4 or newer (the overlays use !override).
+# COMMERSE_IMAGE_PREFIX lets a disposable project build its own image tags instead
+# of replacing the demo's. The default keeps the demo's commerse-os-* tags.
+
 x-backend-env: &backend-env
   DATABASE_URL: postgresql+psycopg://commerse:commerse-demo@postgres:5432/commerse
   REDIS_URL: redis://redis:6379/0
@@ -34,6 +38,9 @@ services:
 
   rabbitmq:
     image: rabbitmq:4.4.1-management-alpine
+    # RabbitMQ names its node rabbit@<hostname> and keeps queues under that name.
+    # A fixed hostname keeps durable messages when the container is recreated.
+    hostname: rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: commerse
       RABBITMQ_DEFAULT_PASS: commerse-demo
@@ -52,7 +59,7 @@ services:
   init:
     build:
       context: ./backend
-    image: commerse-os-backend:0.1.0
+    image: ${COMMERSE_IMAGE_PREFIX:-commerse-os}-backend:0.1.0
     pull_policy: build
     environment:
       <<: *backend-env
@@ -63,7 +70,7 @@ services:
     restart: "no"
 
   api:
-    image: commerse-os-backend:0.1.0
+    image: ${COMMERSE_IMAGE_PREFIX:-commerse-os}-backend:0.1.0
     build:
       context: ./backend
     pull_policy: build
@@ -96,7 +103,7 @@ services:
     restart: unless-stopped
 
   worker:
-    image: commerse-os-backend:0.1.0
+    image: ${COMMERSE_IMAGE_PREFIX:-commerse-os}-backend:0.1.0
     build:
       context: ./backend
     pull_policy: build
@@ -122,13 +129,24 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    healthcheck:
+      # The worker answers a broadcast ping once it has connected and consumes.
+      test:
+        [
+          "CMD-SHELL",
+          "celery -A app.core.celery_app:celery_app inspect ping -d celery@$$HOSTNAME --timeout 5 > /dev/null",
+        ]
+      interval: 20s
+      timeout: 15s
+      retries: 6
+      start_period: 30s
     stop_grace_period: 30s
     restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
-    image: commerse-os-frontend:0.1.0
+    image: ${COMMERSE_IMAGE_PREFIX:-commerse-os}-frontend:0.1.0
     pull_policy: build
     ports:
       - "127.0.0.1:3000:80"

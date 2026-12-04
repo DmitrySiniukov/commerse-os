@@ -2,6 +2,10 @@
 # and npm ci on musl does not install them reliably.
 FROM node:22.23.5-bookworm AS build
 
+# The image only builds the static bundle. Cypress stays a devDependency for the
+# test environments, but its browser binary is not downloaded here.
+ENV CYPRESS_INSTALL_BINARY=0
+
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
