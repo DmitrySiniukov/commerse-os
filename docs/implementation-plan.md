@@ -5,9 +5,9 @@ This is the living copy of the approved plan. Checklist items are marked only af
 
 ## Current state
 
-Milestones 1 through 5A are in place as a local release candidate. Hosted GitHub Actions has not run. There is no license file; that choice belongs to the repository owner. Orders commit as `PENDING`, then the API publishes `orders.process_order` to RabbitMQ. The separate worker confirms or rejects the order. `POST /orders/{id}/retry` republishes a pending or failed order. The dashboard summary is cached in Redis for 30 seconds. The back office reads those APIs at `/`, `/products`, `/orders`, `/orders/new`, `/orders/:id`, and `/activity`. `GET /api/v1/activity` was added for the activity screen; the approved plan already specified it. The name stays exactly `commerse-os`.
+Milestones 1 through 5 are complete, followed by a pre-release remediation pass (see [Pre-release remediation](#pre-release-remediation)). Hosted GitHub Actions has not run. There is no license file; that choice belongs to the repository owner. Orders commit as `PENDING`, then the API publishes the `orders.process_order` task to the durable `orders` queue. The separate worker confirms or rejects the order. `POST /api/v1/orders/{id}/retry` republishes a pending or failed order. The dashboard summary is cached in Redis for 30 seconds. The back office reads those APIs at `/`, `/products`, `/orders`, `/orders/new`, `/orders/:id`, and `/activity`. `GET /api/v1/activity` was added for the activity screen; the approved plan already specified it. The name stays exactly `commerse-os`.
 
-Verified on 4 Dec 2026: `make check` exited 0 (`make lint`, `make typecheck`, `make test`, `make build`, and `docker compose config`). Pytest reported 26 passed and 1 skipped without `BROKER_API_URL`. The live-path test passed against `http://127.0.0.1:8100`. `make e2e-smoke` passed 1 test. `make e2e-api` passed 4 tests. `make e2e-ui` passed 6 browser tests on the isolated stack, including a real confirm, a rejection, an ambiguous create retried with the same key, and redispatch after that stack's RabbitMQ was stopped and started. Demo data stayed at 55 products, 100 orders, and Harbor Signal Lamp stock 5. `npm ci` succeeds on Node 22's npm 10. The TestClient deprecation warning is gone after adding `httpx2`.
+The release-candidate verification recorded here earlier (revision `24aa900`) is superseded by the [Verification record](#verification-record) at the end of this file.
 
 Two image/install adjustments were required for the build to succeed:
 
@@ -30,7 +30,7 @@ These defaults keep the POC inside the spec. They are not extra product scope.
 - Low stock means `1..5` units. Out of stock means `0`. The API returns `stock_status`. Seeded SKU `LMP-HARBOR-005` ("Harbor Signal Lamp") has exactly 5 units.
 - Money is `NUMERIC` in PostgreSQL and `Decimal` in Python, quantized to `0.01` with `ROUND_HALF_UP`. JSON exposes decimal strings. SKUs are trimmed and stored uppercase.
 - Dashboard "confirmed order value" is labeled as confirmed order value, never as collected revenue.
-- Compose defaults live in [compose.yaml](compose.yaml), so `docker compose up --build` needs no `.env`. [.env.example](.env.example) documents the same demo-only values. Published ports bind to `127.0.0.1`.
+- Compose defaults live in [compose.yaml](../compose.yaml), so `docker compose up --build` needs no `.env`. [.env.example](../.env.example) documents the same demo-only values. Published ports bind to `127.0.0.1`.
 - Dependency locks: `uv.lock` for Python and `package-lock.json` for npm. Image tags are the patch pins below, never `latest`, a floating major, a release candidate, or an experimental build.
 - Local worker concurrency is 2. Prefetch is 1. Pool is prefork.
 - Theme switching, extra charts, rich activity filters, URL-synced filters, and motion are optional and are dropped in that order if time runs out. Correctness, the broker path, and one-command startup are not dropped. Cypress replaces Playwright for browser and API-level end-to-end checks.
@@ -65,12 +65,12 @@ Nginx serves the SPA and proxies `/api/` and `/health/` to the API on the same o
 
 Match the requested monorepo. Domain modules own models, Pydantic schemas, service functions, and thin routers:
 
-- [backend/app/core](backend/app/core): settings, engine/session, logging, Redis helper, Celery app
-- [backend/app/modules/products](backend/app/modules/products), [orders](backend/app/modules/orders), [inventory](backend/app/modules/inventory), [dashboard](backend/app/modules/dashboard), [activity](backend/app/modules/activity)
-- [backend/app/tasks/orders.py](backend/app/tasks/orders.py): Celery entrypoint that opens a session and calls the order service
-- [backend/app/scripts/seed.py](backend/app/scripts/seed.py)
-- [frontend/src/features](frontend/src/features): dashboard, products, orders, activity
-- [docs/architecture.md](docs/architecture.md) and [docs/implementation-plan.md](docs/implementation-plan.md)
+- [backend/app/core](../backend/app/core): settings, engine/session, logging, Redis helper, Celery app
+- [backend/app/modules/products](../backend/app/modules/products), [orders](../backend/app/modules/orders), [inventory](../backend/app/modules/inventory), [dashboard](../backend/app/modules/dashboard), [activity](../backend/app/modules/activity)
+- [backend/app/tasks/orders.py](../backend/app/tasks/orders.py): Celery entrypoint that opens a session and calls the order service
+- [backend/app/scripts/seed.py](../backend/app/scripts/seed.py)
+- [frontend/src/features](../frontend/src/features): dashboard, products, orders, activity
+- [docs/architecture.md](architecture.md) and [docs/implementation-plan.md](implementation-plan.md)
 
 Business rules and transaction boundaries stay in service functions. Routers parse input, call services, and map errors.
 
@@ -140,7 +140,7 @@ Publication stays commit-then-publish. The publisher uses Celery/Kombu publisher
 Publisher settings on the API send path:
 
 - `broker_transport_options.confirm_publish = True`
-- `confirm_timeout = 3` seconds
+- `confirm_timeout = 3` seconds, passed on each `apply_async` call. Kombu ignores it as a transport option (see [Pre-release remediation](#pre-release-remediation)).
 - producer `max_retries = 2`, with `interval_start = 0`, `interval_step = 0.2`, `interval_max = 0.5`
 - connection timeout 2 seconds
 - an 8-second wall-clock budget around the publish call so a dead broker cannot hold the HTTP request
@@ -201,7 +201,7 @@ Every task execution creates a new `Session`, commits only on success, rolls bac
 
 ## API
 
-Prefix `/api/v1`. Consistent list shape: `items`, `page`, `page_size`, `total`. Default page size 20, maximum 100. Sort fields are whitelisted. Errors use `{ "code", "message", "details" }`.
+Prefix `/api/v1`. A request guard runs before routing: an unknown Host header returns 400, a cross-site state-changing browser request returns 403, a body over 1 MiB returns 413, and a NUL character in a query parameter returns 422, all in the error envelope. Consistent list shape: `items`, `page`, `page_size`, `total`. Default page size 20, maximum 100. Sort fields are whitelisted. Errors use `{ "code", "message", "details" }`.
 
 - Products: list, create, get, patch, archive, inventory adjustment, movement list. Extra read `GET /products/categories` supplies the filter dropdown for paginated data. List filters: search on name or SKU, category, stock status, sort by name, price, stock quantity, created date. Archived products are hidden unless `include_archived=true`. Adjustment takes a non-zero signed delta and a reason, locks the product, rejects a negative result, and writes one movement. Reason for manual changes is `manual_adjustment`. These routes do not require Redis.
 - Orders: list, create, get, retry, events. List filters: search on order number or customer name, status, sort by created date, total, status, order number, customer name. Create body: `idempotency_key`, `customer_name`, `items[{product_id, quantity}]`. Response includes the persisted order and `dispatch.status` of `confirmed`, `failed`, or `uncertain`, plus `attempt` and a safe `detail`. Get includes items, current product SKU/name, events, and the derived dispatch projection. These routes do not require Redis.
@@ -215,7 +215,7 @@ OpenAPI and Swagger are served at `/docs` on port 8000.
 
 ## Frontend
 
-Vite, React, TypeScript strict, React Router, TanStack Query, TanStack Table, Tailwind, shadcn/ui, Lucide, React Hook Form, Zod, Recharts, Vitest, and Testing Library. Inter is bundled with `@fontsource/inter` so the demo does not call a font CDN. No Redux and no global store.
+Vite, React, TypeScript strict, React Router, TanStack Query, Tailwind CSS, Lucide, React Hook Form, Zod, Recharts, Vitest, and Testing Library. Tables and dialogs are small local components on native `<table>` and `<dialog>`. TanStack Table and shadcn/ui from the approved plan were not used. Inter is bundled with `@fontsource/inter` so the demo does not call a font CDN. No Redux and no global store.
 
 Visual system: charcoal sidebar (`slate-950`), slate canvas, white cards, blue-600 primary, green confirmed, amber pending, red rejected or failed. Desktop-first, usable down to a narrow laptop width. English copy. Sidebar entries: Overview, Products, Orders, Activity. Top bar: breadcrumbs and a "Local demo" indicator. Theme switching is optional.
 
@@ -231,7 +231,7 @@ Logical idempotency key:
 
 - Generate one UUID when the user starts a logical order, and keep it in component state and `sessionStorage`.
 - Network errors, timeouts, and ambiguous responses retry the same key and the same normalized payload. A second click of Submit does not mint a new key.
-- Generate a new key only when the user starts another order, or edits the customer or line items after a submit attempt. A changed payload needs a new key because the server returns 409 for the same key with a different fingerprint.
+- Generate a new key only after the user confirms that the unresolved order is abandoned and starts another. After an ambiguous failure the form is locked to the submitted payload, so a retry cannot change the fingerprint. The server returns 409 for the same key with a different fingerprint. (Deviation: the approved plan also minted a new key when the payload was edited after a failure. Locking the form is stricter.)
 - An ambiguous failure therefore cannot create a second order. The retry either creates the original order or receives the one the first request already stored.
 
 Bounded polling on the order detail screen, and on the post-submit status panel:
@@ -240,7 +240,7 @@ Bounded polling on the order detail screen, and on the post-submit status panel:
 - Every 3 seconds after that.
 - Stop automatic polling at about 60 seconds if the order is still `PENDING`.
 - Show a clear delayed-processing message, with manual Refresh and Redispatch.
-- Stop immediately when the status is `CONFIRMED`, `REJECTED`, or `FAILED`.
+- Stop immediately when the status is `CONFIRMED`, `REJECTED`, or `FAILED`, and never poll an order whose query is in an error state (for example an unknown id).
 - Dispatch `failed` and `uncertain` stay visible after reload because they come from the order events, not from the create-response toast.
 - When polling observes a terminal status, invalidate orders, that order, products, dashboard, and activity.
 
@@ -267,7 +267,7 @@ Compatibility chosen for this set:
 
 At scaffold time, lock Celery 5.7.0, Kombu 5.7.x, and the other Python and npm packages to current stable releases compatible with these pins. If a patch tag has been rebuilt when implementation starts, stay on the newest patch of the same minor version and record the substitution in the implementation plan. Do not jump majors and do not use a release candidate.
 
-Named volumes for Postgres and RabbitMQ. No host ports for Postgres, Redis, or AMQP. The demo Compose file does not bind-mount source into the containers, which avoids Docker Desktop file-sharing failures. Healthchecks use a `start_period` long enough for RabbitMQ (about 40 seconds) and Postgres (about 10 seconds). API and worker `depends_on` the healthy dependencies and `init` with `service_completed_successfully`. Worker `stop_grace_period` is 30 seconds so an in-flight task can ack. Restart policy is `unless-stopped` for long-running services and `no` for `init`.
+Named volumes for Postgres and RabbitMQ. RabbitMQ has a fixed `hostname: rabbitmq`, so its node name, and with it the durable queue stored on the volume, survives a container recreate. Image tags are `${COMMERSE_IMAGE_PREFIX:-commerse-os}-backend:0.1.0` and `-frontend:0.1.0`, so a disposable project builds its own tags. The overlays use `!override`, which needs Docker Compose 2.24.4 or newer. No host ports for Postgres, Redis, or AMQP. The demo Compose file does not bind-mount source into the containers, which avoids Docker Desktop file-sharing failures. Healthchecks use a `start_period` long enough for RabbitMQ (about 40 seconds) and Postgres (about 10 seconds). API and worker `depends_on` the healthy dependencies and `init` with `service_completed_successfully`. Worker `stop_grace_period` is 30 seconds so an in-flight task can ack. Restart policy is `unless-stopped` for long-running services and `no` for `init`.
 
 `init` waits for a healthy database, runs `alembic upgrade head` and `python -m app.scripts.seed`, then exits. Worker command: `celery -A app.core.celery_app:celery_app worker --loglevel=info --pool=prefork --concurrency=2 --prefetch-multiplier=1`. Frontend proxies to `http://api:8000` and uses `try_files` for client routes.
 
@@ -277,7 +277,7 @@ Local URLs:
 - Swagger: `http://localhost:8000/docs`
 - RabbitMQ management: `http://localhost:15672`
 
-Seed is deterministic (`random.Random(42)` and UUID v5 natural keys) and skips entirely when `LMP-HARBOR-005` already exists. It inserts final stock, not a second deduction pass: about 55 fictional wholesale products, at least five low or zero stock, about 100 orders across the previous 30 days, items, movements for confirmed historical orders, and matching events. Historical rows are inserted already `CONFIRMED` or `REJECTED`.
+Seed is deterministic (`random.Random(42)` and UUID v5 natural keys) and runs once per database. Migration `0002_seed_history` adds a `seed_history` table. The seed takes a PostgreSQL advisory lock and records `demo_dataset_v1` in the same transaction as its rows. A database seeded before the marker existed is recognised by the fixed UUID v5 id of the Harbor Signal Lamp and only receives the marker. A non-empty database with neither is left alone. Renaming, editing, or archiving seeded rows does not trigger a reseed. It inserts final stock, not a second deduction pass: about 55 fictional wholesale products, at least five low or zero stock, about 100 orders across the previous 30 days, items, movements for confirmed historical orders, and matching events. Historical rows are inserted already `CONFIRMED` or `REJECTED`. Every historical timestamp falls before the current day.
 
 Demo credentials are local and documented as unsafe on a public network. README states that authentication is intentionally absent.
 
@@ -296,18 +296,18 @@ Existing checks:
 Additional acceptance checks:
 
 - Two concurrent HTTP creates with the same idempotency key and payload insert one order.
-- A frontend test rejects the first submit with a network error and submits again. Both requests carry the same idempotency key and normalized payload. Editing the payload after that failure sends a new key.
+- A frontend test rejects the first submit with a network error and submits again. Both requests carry the same idempotency key and normalized payload. A new key is sent only after the user confirms abandoning the first order.
 - After an order is `CONFIRMED`, the failure recorder for the old `dispatch_attempt` leaves it `CONFIRMED` and does not add a conflicting failure event.
 - A concurrent inventory adjustment and order processing against the same product cannot leave negative stock. The check constraint and the row locks both hold.
 - With Redis unreachable, product create, inventory adjustment, and order create still succeed.
 - Publication to an unreachable broker returns within the 8-second budget, leaves a `PENDING` order, and records `dispatch_failed` or `dispatch_uncertain`.
 - After the real broker is available, redispatch of that original order is consumed by a separate Celery worker and reaches a terminal status. This test uses RabbitMQ and a worker process, not eager mode.
 
-CI in [.github/workflows/ci.yml](.github/workflows/ci.yml): Ruff, pytest with Postgres, Redis, and RabbitMQ service containers, the live broker test, npm ci, ESLint, tsc, Vitest, Vite build, and `docker compose config`. No deploy pipeline.
+CI in [.github/workflows/ci.yml](../.github/workflows/ci.yml) has three jobs on `ubuntu-24.04` with actions pinned to commit SHAs. The backend job installs the locked uv environment, runs Ruff check and format, and runs pytest against PostgreSQL and Redis service containers with a closed AMQP port. The frontend job runs `npm ci` without the Cypress binary, ESLint, tsc, Vitest, and the Vite build. The integration job validates the Compose files, starts the isolated `commerse-os-cypress` stack, waits for the API, frontend, and worker with a time limit, runs the live broker test and the Cypress smoke, API, and browser suites, uploads logs on failure, and always removes that project. No deploy pipeline.
 
 Frontend also keeps the production build, Zod form tests, and an order status rendering test.
 
-Manual smoke, required before calling the release done: clean `docker compose up --build`, check seed and dashboard, adjust stock, place a multi-item order, watch `PENDING` become terminal, confirm stock and metrics, reject an order for `LMP-HARBOR-005` without partial deduction, restart and confirm no duplicate seed. Browser verification uses the running app. Screenshots in [docs/screenshots](docs/screenshots) are captured only after that smoke test. Cypress is the browser and same-origin API runner. `make e2e-smoke` reads the demo. `make e2e-api` uses project `commerse-os-cypress` and does not delete demo volumes.
+Manual smoke, required before calling the release done: clean `docker compose up --build`, check seed and dashboard, adjust stock, place a multi-item order, watch `PENDING` become terminal, confirm stock and metrics, reject an order for `LMP-HARBOR-005` without partial deduction, restart and confirm no duplicate seed. Browser verification uses the running app. Screenshots in [docs/screenshots](screenshots) are captured only after that smoke test. Cypress is the browser and same-origin API runner. `make e2e-smoke` reads the demo. `make test` runs pytest in project `commerse-os-test`. `make e2e-api` and `make e2e-ui` use project `commerse-os-cypress`. None of them deletes demo volumes.
 
 ## Milestones and exit checks
 
@@ -317,7 +317,7 @@ Work in this order. Each milestone is verified before the next one starts. If ti
 2. Core backend plus the Cypress foundation. Product catalog, inventory adjustments, order create/list/get, validation, pagination, and idempotency, including the concurrent same-key HTTP test. Cypress is installed with a read-only demo smoke test and API tests that run on an isolated Compose project. Exit when those API tests pass on PostgreSQL and the Cypress commands that exist have been run. Publication stays `not_dispatched` until milestone 3.
 3. Background processing and API-level integration. Publisher confirms and the bounded publish budget, prefork worker at concurrency 2, transactional stock processing, attempt-scoped failure handling, redispatch, dashboard cache, and Redis-down fallback. Cover the live RabbitMQ, Celery, PostgreSQL, and Redis behavior with integration tests. Exit when a separate worker confirms or rejects an order and the stale-failure and negative-stock races pass.
 4. Frontend and browser journeys. Shell and all six routes on live API data, one key per logical order, bounded polling, reload-safe dispatch errors, and the visual system above. Cypress covers the critical user journeys that the UI actually implements.
-5. Quality and release. Cypress regression suite, GitHub Actions, responsive pass, Compose smoke test, and [docs/architecture.md](docs/architecture.md). Exit when the definition of done is checked against observed behavior. Anything not verified stays listed as unverified.
+5. Quality and release. Cypress regression suite, GitHub Actions, responsive pass, Compose smoke test, and [docs/architecture.md](architecture.md). Exit when the definition of done is checked against observed behavior. Anything not verified stays listed as unverified.
 
 Revised checklist:
 
@@ -335,6 +335,23 @@ Revised checklist:
 
 Local commits, one per completed milestone, happen only as implementation proceeds. No force-push and no remote push.
 
+## Pre-release remediation
+
+An independent audit of revision `24aa900` found defects that the existing checks did not catch. This pass fixed them without changing the architecture. Recorded deviations from the approved plan:
+
+- Seed: a `seed_history` marker table (migration `0002_seed_history`) replaces the natural-key skip. The old skip looked up `LMP-HARBOR-005`, so renaming that product made the next `init` fail on a duplicate primary key and the API never started.
+- Publisher: `confirm_timeout` is passed on each `apply_async` call. As a broker transport option it was ignored. The 8-second budget is unchanged.
+- Create and redispatch return the outcome of the publish attempt they made. If the dispatch event cannot be written afterward (for example, lock contention with a worker), the response keeps the known outcome and says it was not recorded. If the attempt cannot be advanced, nothing is published and the response is `not_dispatched`. A later read of an order whose current attempt has no recorded result reports `uncertain`, because each attempt is committed before it is published. Advancing the attempt uses `populate_existing` and a 5-second `SET LOCAL lock_timeout`. A unique violation other than the idempotency key is no longer reported as an idempotency conflict. FAILED to PENDING invalidates the dashboard cache.
+- Input bounds: stock up to 1,000,000,000, line quantity up to 1,000,000, at most 100 lines, an order total that fits `NUMERIC(14,2)`, trimmed text with length limits and no control characters, bounded search parameters, and page numbers up to 100,000. Violations return 422 in the error envelope, including input that holds a lone UTF-16 surrogate.
+- Request guard: an ASGI middleware checks the Host header, the origin of state-changing browser requests, the body size (1 MiB), and NUL characters in query parameters. Nginx answers only `localhost` and `127.0.0.1`. This is not authentication.
+- RabbitMQ: `hostname: rabbitmq` fixes the node name so the durable queue survives a container recreate. Existing volumes keep their old node directories. A message queued under an old generated node name is not visible to the new node and is recovered by redispatch. Nothing is migrated or deleted.
+- Test isolation: Pytest runs in Compose project `commerse-os-test`, not inside the demo project. The worker has a health check. `scripts/wait-for-stack.sh` waits with a time limit for the API (PostgreSQL and RabbitMQ), the frontend, and a `healthy` worker. Every Makefile target that deletes volumes refuses the demo project name. Cypress infrastructure tasks require `COMMERSE_E2E_PROJECT` and check that the base URL is served by that project before they stop or start its broker.
+- Images: the production frontend build sets `CYPRESS_INSTALL_BINARY=0`. The backend image removes the base image's unused pip and installs with `uv sync --locked`. Image tags carry `COMMERSE_IMAGE_PREFIX`, so disposable projects never overwrite the demo's tags.
+- Frontend: SKU validation matches the API pattern. Order creation locks the form after an ambiguous response until the user retries or confirms abandonment. Dispatch copy is shown only while an order can still be redispatched. Order detail never polls an errored query. Money parsing never throws. The mobile drawer and dialogs manage focus, and a route change moves focus to the new page heading.
+- Seed history: every generated timestamp falls before the current day.
+- Worker logs: `worker_hijack_root_logger=False` keeps the shared log formatter, so worker lines carry the same `order_id` and `attempt` fields as the API.
+- Tests: a deterministic test holds the same idempotency key in a second session, so the unique-violation branch of order creation is exercised on every run instead of by thread timing.
+
 ## Mandatory versus optional
 
 Mandatory: catalog and orders, PostgreSQL, migrations, seed, RabbitMQ 4.4, Celery, publisher confirms, atomic idempotent stock processing, attempt-scoped failure handling, Redis dashboard cache with a database fallback, the acceptance checks above, frontend typecheck and production build, one-command Compose, README, and architecture doc.
@@ -346,7 +363,7 @@ Optional, cut in this order: theme switch, extra charts, advanced activity filte
 - Commit-then-publish can leave `PENDING` orders, and an uncertain confirm may already have queued the message. Mitigation is idempotent processing, dispatch events, and redispatch. This remains a documented POC limit.
 - Worker-loss redelivery resets Celery's retry counter. The database attempt cap stops the loop only after PostgreSQL accepts that write.
 - Deadlocks if product locks are unordered. Mitigation is `ORDER BY id` and a short lock timeout.
-- Seed drift if historical movements are applied again on boot. Mitigation is final-state insert plus a natural-key skip.
+- Seed drift if historical movements are applied again on boot. Mitigation is a final-state insert plus a persistent seed marker.
 - First Docker build is slow. Healthchecks, `init`, and image-contained code keep Docker Desktop startup ordered afterward.
 - Time. Optional UI is dropped before any mandatory workflow.
 
@@ -361,3 +378,67 @@ Optional, cut in this order: theme switch, extra charts, advanced activity filte
 ## Timebox
 
 The supervised budget remains about 8–10 hours. The vertical slice order is Compose and database init, then catalog and inventory, then order creation and asynchronous processing, then the functional React UI, then critical correctness tests and documentation. The frontend stays polished enough for a portfolio screenshot. Optional UI is the only planned cut.
+
+## Verification record
+
+Verified code revision: `ca35e60f09e3c5de9c92d80c4dc7c6cf9eee7d44` (4 Dec 2026). The commit after it changes only documentation and screenshots. The release gates and the first three runtime probes ran on a fresh `git clone` of that revision, in disposable Compose projects with their own ports, volumes, and image tags. The `commerse-os` and `commerse-os-cypress` projects were not touched.
+
+### Release gates
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Clean install, ESLint, `tsc --noEmit`, Cypress `tsc`, Vitest, production build on Node 22.23.5 / npm 10.9.9 | `npm ci`, `npm run lint`, `npm run typecheck`, `npx tsc --noEmit -p cypress/tsconfig.json`, `npm test`, `npm run build` (container `node:22.23.5-bookworm`, `CYPRESS_INSTALL_BINARY=0`) | exit 0; Vitest 8 files, 49 tests passed |
+| Locked Python install, Ruff | `uv sync --locked --group dev`, `ruff check .`, `ruff format --check .` | exit 0; 64 files formatted |
+| Backend static type check | none configured | NOT RUN |
+| Compose configuration | `make compose-config` | exit 0 |
+| Pytest on PostgreSQL, RabbitMQ unreachable | `make test-backend TEST_PROJECT=commerse-os-remed-final-test` | exit 0; 99 passed, 1 skipped (the live broker test, which runs in `make e2e`) |
+| All local gates on the host (Node 25.1.0) | `make check TEST_PROJECT=commerse-os-remed-final-check` | exit 0; Pytest 99 passed, 1 skipped; Vitest 49 passed; build ok |
+| Live broker and separate worker, Cypress API, Cypress browser | `make e2e E2E_PROJECT=commerse-os-remed-final-e2e` (ports 3500, 8500, 15677) | exit 0; live broker test 1 passed; Cypress API 4 of 4 and browser 6 of 6 passed with no retries |
+| Cypress smoke (read-only) against that isolated stack | `npm run cy:smoke` with `CYPRESS_BASE_URL=http://127.0.0.1:3500` | exit 0; 1 of 1 passed |
+| Workflow syntax | `actionlint` 1.7.12 | exit 0; no errors in `.github/workflows/ci.yml` |
+| Action references | `git ls-remote` of each pinned tag | 6 of 6 resolve to the pinned commit SHAs |
+| Relative documentation links | link checker over all tracked Markdown, run on the documentation commit | 0 broken outside `.cursor/plans/`. The frozen approved plan there has 19 links written relative to the workspace root and is left unchanged. |
+
+### Runtime probes
+
+These are manual checks on disposable stacks, not part of a test suite. The paused-broker, request-guard, and fail-closed probes ran earlier the same day on the uncommitted working tree. The review fixes made afterward changed IPv6 Host parsing and the Cypress project-name rule; both were tested again (a unit test, and a refused Cypress run with a non-`commerse-os-` project).
+
+- Clean checkout (`make clean-start`, project `commerse-os-remed-final-smoke`): exit 0. The seed loaded 55 products, 100 orders, and 154 movements, recorded the `demo_dataset_v1` marker, and wrote no row dated today or later. `/health/ready` and the web root returned 200.
+- Seed after a rename: `LMP-HARBOR-005` was renamed to `LMP-HARBOR-006` through the API and the stack was restarted. `init` exited 0 with "demo seed already applied". There were still 55 products and 100 orders. On revision `24aa900` the same steps made `init` fail on `products_pkey`, and the API never started.
+- RabbitMQ recreate: with the worker stopped, a new order was queued (`orders 1`) on node `rabbit@rabbitmq`. The broker container was recreated with the same volume. The queue still held 1 message on `rabbit@rabbitmq`. After the worker started, the order was `CONFIRMED` once: stock 113 to 110, 1 movement, 1 confirmation event. On `24aa900` the node name changed on recreate and the queue was lost.
+- Paused broker: create returned `uncertain` after 6.34 s. After unpausing, redispatch confirmed the order once.
+- Request guard: a foreign Host got no response from Nginx and a 400 from the API. A cross-site state change got 403. A same-origin create got 201. A NUL search got 422. Swagger (`/docs`) and `/openapi.json` still load through the guard.
+- Fail-closed: Cypress stops before touching a broker when `COMMERSE_E2E_PROJECT` is unset, is not a `commerse-os-<purpose>` name, or names a project whose frontend does not serve the base URL. The Makefile refuses to delete volumes of `commerse-os` or an unnamed project.
+
+### Mutation test
+
+In a disposable copy, `populate_existing` was removed from the worker's order lock (`backend/app/modules/orders/processing.py`). The two stale-object tests then failed for the business reason they guard:
+
+- `test_second_apply_after_confirm_does_not_deduct_again`: "stock was deducted twice", (6, 2) instead of (8, 6).
+- `test_stale_worker_cannot_reject_a_confirmed_order`: "a confirmed order was overwritten", `REJECTED` instead of `CONFIRMED`.
+
+`test_manual_adjustment_and_processing_never_oversell`, which does not depend on that line, passed. On the unmodified code all three passed. The repository keeps `populate_existing` on both the lock and the reload.
+
+### Dependency, image, and secret scans
+
+Run on 4 Dec 2026 against the same lockfiles and Dockerfiles as the verified revision. The images were built with `--pull`.
+
+- pip-audit 2.10.1 on the exported `uv.lock`: 0 known vulnerabilities (41 runtime packages, 53 with dev tools).
+- `npm audit --package-lock-only`: 0 vulnerabilities (497 packages).
+- gitleaks 8.30.1: 0 findings in all 16 commits of the history and 0 in the working tree.
+- Trivy 0.76.2, misconfiguration: DS-0002 (the Nginx image starts as root; its worker processes drop privileges) is accepted for this local demo. DS-0026 (no Dockerfile `HEALTHCHECK`) does not apply, because Compose defines the health checks.
+- Trivy 0.76.2, images: every remaining finding is an operating-system package in an official base image, or a Go binary inside the PostgreSQL image. The application's Python and npm dependencies have none.
+
+| Image | Findings | With a fixed version |
+| --- | --- | --- |
+| backend (Debian 12) | 283: 2 critical, 28 high | 11 |
+| frontend (Alpine, Nginx) | 33: 13 high | 33 |
+| PostgreSQL 16.16-alpine | 101: 1 critical, 39 high | 101 |
+| RabbitMQ 4.4.1-management-alpine | 28: 7 high | 28 |
+| Redis 7.4.12-alpine | 28: 7 high | 28 |
+
+The base images are already the newest patch tags within their major versions. The fixes that exist are in newer distribution packages, not in newer image tags. The images do not run `apk upgrade` or `apt-get upgrade`, so builds stay reproducible. The README lists this as a limitation.
+
+### Hosted CI
+
+GitHub Actions: NOT RUN. The workflow has not run on GitHub. Its runner setup, the Cypress system packages, and caching are unverified until the first hosted run.

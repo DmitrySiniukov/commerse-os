@@ -12,7 +12,7 @@ One React back office, one FastAPI codebase, a separate Celery worker, PostgreSQ
 
 ## Architecture
 
-Nginx is the only process the browser calls. FastAPI commits an order as `PENDING`, then publishes `orders.process_order`. The worker locks the order and the products and writes one terminal outcome. Redis holds a dashboard summary for 30 seconds. PostgreSQL remains authoritative when Redis is down.
+Nginx is the only process the browser calls. FastAPI commits an order as `PENDING`, then publishes the `orders.process_order` task to the durable `orders` queue. The worker locks the order and the products and writes one terminal outcome. Redis holds a dashboard summary for 30 seconds. PostgreSQL remains authoritative when Redis is down.
 
 ## Concurrency
 
@@ -28,17 +28,30 @@ Publisher confirms mean the broker accepted a message. They do not mean a worker
 
 The lock queries now set `populate_existing=True`, which refreshes the identity-map object from the locked row. `test_second_apply_after_confirm_does_not_deduct_again` claims the attempt on two sessions, lets the first confirm, and asserts the second returns stale with one deduction.
 
+The pre-release audit found that this test could pass without the fix. SQLAlchemy's identity map holds objects weakly, so if garbage collection dropped the stale object between the two locks, the second lock loaded a fresh row anyway. The regression tests now keep a strong reference to the row, in variants with limited and ample stock. In a disposable copy, removing `populate_existing` from the order lock made all three targeted tests fail: stock was deducted twice, and a confirmed order was overwritten as rejected. With the fix in place they pass.
+
 ## Idempotency
 
 The server stores a unique idempotency key and a fingerprint of the normalized customer name and the sorted lines. The same key and payload return the existing order. A different payload returns HTTP 409. The browser keeps that key in `sessionStorage` and sends it again after a lost response. A new key is created only after the user confirms that they are starting another order. That confirmation warns that the first request may already have been saved.
 
 ## Broker recovery
 
-If RabbitMQ is unavailable, the API returns within an 8-second budget, leaves the order `PENDING`, and records `failed` or `uncertain`. `POST /orders/{id}/retry` publishes the same order again. Confirmed and rejected orders return 409. A crash in the gap between commit and a confirmed publish is still possible. There is no automatic sweeper.
+If RabbitMQ is unavailable, the API returns within an 8-second budget, leaves the order `PENDING`, and records `failed` or `uncertain`. `POST /api/v1/orders/{id}/retry` publishes the same order again. Confirmed and rejected orders return 409. A crash in the gap between commit and a confirmed publish is still possible. There is no automatic sweeper.
 
 ## Redis
 
 The dashboard is cache-aside. Invalidation runs after the database commit. A failed invalidation is logged and ignored. Reads fall back to PostgreSQL. The UI says the summary can be stale for up to 30 seconds.
+
+## Pre-release remediation
+
+An independent audit of the release candidate found problems that the tests did not cover. They were fixed before publication:
+
+- The seed decided whether to run by looking up one SKU. Renaming that product made the next start fail with a duplicate key, and the API never started. A `seed_history` marker now records that the seed ran.
+- RabbitMQ took its node name from the container id, so recreating the container lost the durable queue and any message in it. The broker now has a fixed hostname.
+- Some invalid input reached PostgreSQL and came back as a 500, for example a NUL character, an out-of-range quantity, or a total above the column limit. It is now rejected with a 4xx response in the error envelope.
+- After a successful publish, a failure to write the dispatch event could be reported as a publish failure. The response now reports what the broker did, and says when that result was not recorded.
+- The unauthenticated API accepted cross-site and DNS-rebinding requests. A small request guard now checks the Host, the origin of state-changing requests, and the body size.
+- `make test-backend` ran inside the demo's Compose project and shared its Redis, and the documented smoke cleanup command could resolve to the demo project. Pytest now runs in its own project, and every target that deletes volumes refuses the demo project name. Cypress also checks which project serves its base URL before it stops a broker.
 
 ## Verification
 
