@@ -1,8 +1,9 @@
+import logging
 import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -11,16 +12,16 @@ from app.api.money import quantize_money
 from app.core.cache import DASHBOARD_SUMMARY_KEY, cache_delete
 from app.modules.orders.fingerprint import request_fingerprint
 from app.modules.orders.models import Order, OrderEvent, OrderItem, OrderStatus
+from app.modules.orders.publishing import publish_order_task
 from app.modules.orders.schemas import DispatchRead, OrderCreate, OrderSort, SortDirection
 from app.modules.products.models import Product
 
-NOT_DISPATCHED = DispatchRead(
-    status="not_dispatched",
-    attempt=0,
-    detail=(
-        "Order publication is not implemented yet. The order stays PENDING and has not been queued."
-    ),
-)
+DISPATCH_EVENT_STATUS = {
+    "dispatch_confirmed": "confirmed",
+    "dispatch_failed": "failed",
+    "dispatch_uncertain": "uncertain",
+}
+NOT_RECORDED = "No publication result has been recorded."
 SORT_COLUMNS = {
     "created_at": Order.created_at,
     "total_amount": Order.total_amount,
@@ -30,10 +31,22 @@ SORT_COLUMNS = {
 }
 
 
-def dispatch_for(order: Order) -> DispatchRead:
-    if order.status != OrderStatus.PENDING:
-        return DispatchRead(status="not_dispatched", attempt=order.dispatch_attempt, detail=None)
-    return NOT_DISPATCHED.model_copy(update={"attempt": order.dispatch_attempt})
+def dispatch_for(order: Order, events: Sequence[OrderEvent]) -> DispatchRead:
+    for event in reversed(list(events)):
+        status = DISPATCH_EVENT_STATUS.get(event.event_type)
+        if status is None:
+            continue
+        detail = event.details.get("detail") if isinstance(event.details, dict) else None
+        return DispatchRead(
+            status=status,  # type: ignore[arg-type]
+            attempt=order.dispatch_attempt,
+            detail=detail if isinstance(detail, str) else None,
+        )
+    return DispatchRead(
+        status="not_dispatched",
+        attempt=order.dispatch_attempt,
+        detail=None if order.status != OrderStatus.PENDING.value else NOT_RECORDED,
+    )
 
 
 def _invalidate_dashboard() -> None:
@@ -215,4 +228,84 @@ def create_order(session: Session, payload: OrderCreate) -> tuple[Order, bool]:
         return _load_existing(session, payload.idempotency_key, fingerprint), False
     session.refresh(order)
     _invalidate_dashboard()
+    logger = logging.getLogger(__name__)
+    logger.info("order persisted", extra={"order_id": str(order.id), "order_status": order.status})
+    try:
+        _publish_and_record(session, order)
+    except Exception:
+        logger.exception(
+            "publication failed",
+            extra={"order_id": str(order.id), "error_type": "publish"},
+        )
+    session.refresh(order)
     return order, True
+
+
+def _publish_and_record(session: Session, order: Order) -> DispatchRead:
+    attempt = _advance_attempt(session, order.id, redispatched=False)
+    outcome = publish_order_task(order.id, attempt)
+    _record_dispatch(session, order.id, outcome)
+    return outcome
+
+
+def _advance_attempt(session: Session, order_id: uuid.UUID, *, redispatched: bool) -> int:
+    session.execute(text("SET LOCAL lock_timeout = '5s'"))
+    order = session.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if order is None:
+        raise AppError(404, "order_not_found", "Order was not found.")
+    if order.status in {OrderStatus.CONFIRMED.value, OrderStatus.REJECTED.value}:
+        session.rollback()
+        raise AppError(
+            409,
+            "order_not_retryable",
+            "Confirmed and rejected orders cannot be redispatched.",
+        )
+    if order.status == OrderStatus.FAILED.value:
+        order.status = OrderStatus.PENDING.value
+        order.failure_reason = None
+    elif order.status != OrderStatus.PENDING.value:
+        session.rollback()
+        raise AppError(409, "order_not_retryable", "This order cannot be redispatched.")
+    order.dispatch_attempt += 1
+    order.processing_attempts = 0
+    attempt = order.dispatch_attempt
+    if redispatched:
+        session.add(
+            OrderEvent(
+                order_id=order.id,
+                event_type="order_redispatched",
+                details={"attempt": attempt},
+            )
+        )
+    session.commit()
+    return attempt
+
+
+def _record_dispatch(session: Session, order_id: uuid.UUID, outcome: DispatchRead) -> None:
+    event_type = {
+        "confirmed": "dispatch_confirmed",
+        "failed": "dispatch_failed",
+        "uncertain": "dispatch_uncertain",
+    }[outcome.status]
+    session.execute(text("SET LOCAL lock_timeout = '5s'"))
+    order = session.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if order is None:
+        session.rollback()
+        return
+    session.add(
+        OrderEvent(
+            order_id=order.id,
+            event_type=event_type,
+            details={"attempt": outcome.attempt, "detail": outcome.detail},
+        )
+    )
+    session.commit()
+
+
+def redispatch(session: Session, order_id: uuid.UUID) -> Order:
+    _advance_attempt(session, order_id, redispatched=True)
+    order = get_order(session, order_id)
+    outcome = publish_order_task(order.id, order.dispatch_attempt)
+    _record_dispatch(session, order.id, outcome)
+    session.refresh(order)
+    return order

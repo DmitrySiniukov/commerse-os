@@ -23,6 +23,8 @@ Business rejection is not retried. Transient database and lock errors retry at m
 
 A crash after commit and before a confirmed publish can leave a `PENDING` order. Uncertain confirms may already be queued. Duplicate delivery is safe because the worker locks the order and stops when it is no longer `PENDING` for that attempt.
 
+The order service and `orders.process_order` task implement this decision. A publisher confirm is recorded as `dispatch_confirmed` and is not treated as worker completion.
+
 ## Limitations
 
 This is not exactly-once delivery. Until PostgreSQL accepts the failure or attempt-cap write, a crash loop can redeliver. Manual redispatch is the recovery path. See ADR 0004.

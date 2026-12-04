@@ -5,9 +5,9 @@ This is the living copy of the approved plan. Checklist items are marked only af
 
 ## Current state
 
-Milestones 1 and 2 are in place. `docker compose up --build` migrates the database, seeds 55 products and 100 orders, and serves `/health/ready` plus the scaffold SPA. The API now creates and lists products, adjusts inventory, and creates orders. New orders stay `PENDING` with dispatch `not_dispatched` because RabbitMQ publication is milestone 3. The name stays exactly `commerse-os`.
+Milestones 1 through 3 are in place. Orders commit as `PENDING`, then the API publishes `orders.process_order` to RabbitMQ. The separate worker confirms or rejects the order. `POST /orders/{id}/retry` republishes a pending or failed order. The dashboard summary is cached in Redis for 30 seconds. The UI is still a shell. The name stays exactly `commerse-os`.
 
-Verified on 4 Dec 2026: `make lint`, `make typecheck`, `make test`, `make build`, `make e2e-smoke`, and the isolated `cy:api` suite exited 0. Pytest reported 16 passed. Cypress smoke reported 1 passed. Cypress API reported 2 passed. Demo data stayed at 55 products, 100 orders, and Harbor Signal Lamp stock 5 after the test runs. Readiness returned postgres, redis, and rabbitmq `ok`. The Celery worker is connected with concurrency 2 and no result backend. It does not register `process_order` yet.
+Verified on 4 Dec 2026: `make lint`, `make typecheck`, `make test`, `make build`, `make e2e-smoke`, `make e2e-api`, and `docker compose config` exited 0. Pytest reported 24 passed and 1 skipped without `BROKER_API_URL`; that live-path test passed when pointed at the isolated stack. Cypress smoke reported 1 passed. Cypress API reported 4 passed. A stopped isolated broker returned `dispatch.status=failed` in 0.27 seconds, and retry after RabbitMQ returned confirmed the original order and deducted stock once. Demo data stayed at 55 products, 100 orders, and Harbor Signal Lamp stock 5. `npm ci` succeeds on Node 22's npm 10 and on the host npm 11. The TestClient deprecation warning is gone after adding `httpx2`.
 
 Two image/install adjustments were required for the build to succeed:
 
@@ -325,11 +325,11 @@ Revised checklist:
 - [x] Products and inventory adjustments persist, and stock cannot go negative
 - [ ] One logical order uses one idempotency key across browser retries
 - [x] Concurrent identical creates insert one order
-- [ ] Commit-then-publish returns `confirmed`, `failed`, or `uncertain` within 8 seconds
-- [ ] A separate concurrency-2 worker processes the task exactly once for stock
-- [ ] A stale technical failure cannot overwrite `CONFIRMED` or `REJECTED`
-- [ ] Redis loss does not block catalog or order operations
-- [ ] Redispatch after the broker is back processes the original pending order
+- [x] Commit-then-publish returns `confirmed`, `failed`, or `uncertain` within 8 seconds
+- [x] A separate concurrency-2 worker processes the task exactly once for stock
+- [x] A stale technical failure cannot overwrite `CONFIRMED` or `REJECTED`
+- [x] Redis loss does not block catalog or order operations
+- [x] Redispatch after the broker is back processes the original pending order
 - [ ] The UI polls on the 1s / 3s / 60s schedule and still shows dispatch errors after reload
 - [ ] Critical tests, the production frontend build, and the README match what was actually run
 

@@ -5,12 +5,10 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app.api.errors import AppError
 from app.core.database import get_db
 from app.modules.orders import service
 from app.modules.orders.models import Order, OrderStatus
 from app.modules.orders.schemas import (
-    DispatchRead,
     OrderCreate,
     OrderEventPage,
     OrderEventRead,
@@ -58,7 +56,7 @@ def _detail(session: Session, order: Order) -> OrderRead:
     return OrderRead(
         **summary.model_dump(),
         idempotency_key=order.idempotency_key,
-        dispatch=service.dispatch_for(order),
+        dispatch=service.dispatch_for(order, events),
         items=items,
         events=events,
     )
@@ -122,11 +120,8 @@ def list_events(
     )
 
 
-@router.post("/{order_id}/retry", response_model=DispatchRead)
-def retry_order(order_id: uuid.UUID, db: Session = Depends(get_db)) -> DispatchRead:
-    service.get_order(db, order_id)
-    raise AppError(
-        501,
-        "dispatch_not_implemented",
-        "Order publication and redispatch are not implemented yet.",
-    )
+@router.post("/{order_id}/retry")
+def retry_order(order_id: uuid.UUID, db: Session = Depends(get_db)) -> JSONResponse:
+    order = service.redispatch(db, order_id)
+    body = _detail(db, order)
+    return JSONResponse(status_code=202, content=body.model_dump(mode="json"))

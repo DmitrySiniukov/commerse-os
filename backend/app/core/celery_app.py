@@ -11,7 +11,6 @@ settings = get_settings()
 celery_app = Celery(
     "commerse-os",
     broker=settings.celery_broker_url,
-    include=["app.tasks.orders"],
 )
 celery_app.conf.update(
     task_ignore_result=True,
@@ -47,3 +46,7 @@ def dispose_inherited_pool(**_kwargs: object) -> None:
     from app.core.database import engine
 
     engine.dispose(close=False)
+
+
+# Import after the app exists so the task module can register without a cycle.
+from app.tasks import orders as _order_tasks  # noqa: E402, F401

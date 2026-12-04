@@ -68,6 +68,7 @@ test-backend:
 		$(COMPOSE) exec -T postgres psql -U commerse -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE commerse_test"
 	$(COMPOSE) run --rm --no-deps --entrypoint uv \
 		-e DATABASE_URL=postgresql+psycopg://commerse:commerse-demo@postgres:5432/commerse_test \
+		-e CELERY_BROKER_URL=amqp://commerse:commerse-demo@127.0.0.1:1// \
 		-v "$(CURDIR)/backend/app:/app/app" \
 		-v "$(CURDIR)/backend/tests:/app/tests" \
 		-v "$(CURDIR)/backend/alembic:/app/alembic" \

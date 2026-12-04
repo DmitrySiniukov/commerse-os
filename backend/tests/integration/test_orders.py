@@ -38,7 +38,7 @@ def test_order_total_is_server_authoritative_and_pending(client: TestClient) -> 
     assert body["status"] == "PENDING"
     assert body["total_amount"] == "34.00"
     assert body["customer_name"] == "Northwind Supply"
-    assert body["dispatch"]["status"] == "not_dispatched"
+    assert body["dispatch"]["status"] in {"failed", "uncertain"}
     assert {item["unit_price"] for item in body["items"]} == {"10.00", "3.50"}
     assert body["events"][0]["event_type"] == "order_created"
     stock = client.get(f"/api/v1/products/{lamp}").json()["stock_quantity"]

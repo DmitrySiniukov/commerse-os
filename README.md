@@ -18,6 +18,10 @@ No `.env` file is required. `make down` stops containers and keeps the database 
 
 Seeded SKU `LMP-HARBOR-005` has 5 units. Restarting does not insert the seed again.
 
+Creating an order commits it as `PENDING`, then publishes `orders.process_order` to RabbitMQ. A publisher confirm means the broker accepted the message. The worker locks the order and the product rows, then confirms the whole order or rejects it without changing stock. The same task can be delivered more than once; a second delivery does not deduct stock again. If publication fails or is uncertain, the order stays pending and `POST /api/v1/orders/{id}/retry` publishes a new attempt. A crash after the database commit and before a confirmed publish can leave a pending order with no message. There is no outbox.
+
+`GET /api/v1/dashboard/summary` reads Redis for 30 seconds and falls back to PostgreSQL. Cache deletion happens after a successful commit. A Redis outage does not undo that commit. The cache can be stale for up to 30 seconds if a deletion is missed.
+
 ## Tests
 
 | Layer | What it proves | Command |

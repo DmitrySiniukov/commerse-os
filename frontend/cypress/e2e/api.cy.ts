@@ -12,6 +12,23 @@ function uniqueSku(label: string) {
   return `CYP-${label}-${Date.now()}-${Cypress._.random(1000, 9999)}`;
 }
 
+function pollOrder(orderId: string, status: string, attempts = 40): Cypress.Chainable {
+  return cy.request(`/api/v1/orders/${orderId}`).then((response) => {
+    if (response.body.status === status) {
+      return response;
+    }
+    if (attempts <= 1) {
+      throw new Error(`expected ${status} but found ${response.body.status}`);
+    }
+    return cy.then(
+      () =>
+        new Cypress.Promise((resolve) => {
+          setTimeout(resolve, 250);
+        }),
+    ).then(() => pollOrder(orderId, status, attempts - 1));
+  });
+}
+
 describe("catalog, inventory, and orders", () => {
   before(() => {
     assertIsolatedStack();
@@ -128,13 +145,22 @@ describe("catalog, inventory, and orders", () => {
         };
         cy.request("POST", "/api/v1/orders", payload).then((created) => {
           expect(created.status).to.eq(202);
-          expect(created.body.status).to.eq("PENDING");
           expect(created.body.total_amount).to.eq("34.00");
-          expect(created.body.dispatch.status).to.eq("not_dispatched");
           expect(created.body.items).to.have.length(2);
           cy.request("POST", "/api/v1/orders", payload).then((replay) => {
             expect(replay.status).to.eq(200);
             expect(replay.body.id).to.eq(created.body.id);
+          });
+          pollOrder(created.body.id, "CONFIRMED").then(() => {
+            cy.request(`/api/v1/products/${lamp.body.id}`)
+              .its("body.stock_quantity")
+              .should("eq", 6);
+            cy.request(`/api/v1/products/${lamp.body.id}/inventory-movements`).then((movements) => {
+              const deductions = movements.body.items.filter(
+                (item: { quantity_delta: number }) => item.quantity_delta < 0,
+              );
+              expect(deductions).to.have.length(1);
+            });
           });
           cy.request({
             method: "POST",
@@ -148,6 +174,45 @@ describe("catalog, inventory, and orders", () => {
             expect(conflict.status).to.eq(409);
             expect(conflict.body.code).to.eq("idempotency_conflict");
           });
+        });
+      });
+    });
+  });
+
+  it("rejects an order that asks for more stock than exists", () => {
+    const sku = uniqueSku("LOW");
+    cy.request("POST", "/api/v1/products", {
+      sku,
+      name: "Scarce Part",
+      category: "Cypress",
+      price: "4.00",
+      stock_quantity: 1,
+    }).then((product) => {
+      cy.request("POST", "/api/v1/orders", {
+        idempotency_key: crypto.randomUUID(),
+        customer_name: `Cypress Reject ${sku}`,
+        items: [{ product_id: product.body.id, quantity: 3 }],
+      }).then((created) => {
+        pollOrder(created.body.id, "REJECTED").then((finished) => {
+          expect(finished.body.failure_reason).to.contain("Insufficient stock");
+        });
+        cy.request(`/api/v1/products/${product.body.id}`).its("body.stock_quantity").should("eq", 1);
+      });
+    });
+  });
+
+  it("reflects a committed product in the dashboard", () => {
+    cy.request("/api/v1/dashboard/summary").then((before) => {
+      const sku = uniqueSku("DASH");
+      cy.request("POST", "/api/v1/products", {
+        sku,
+        name: "Dashboard Part",
+        category: "Cypress",
+        price: "2.00",
+        stock_quantity: 1,
+      }).then(() => {
+        cy.request("/api/v1/dashboard/summary").then((after) => {
+          expect(after.body.active_product_count).to.eq(before.body.active_product_count + 1);
         });
       });
     });
