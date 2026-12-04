@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useFieldArray, useForm, useWatch } from "react-hook-form";
 import { Link, useNavigate } from "react-router-dom";
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
 import { controlBaseClass, controlClass, Field } from "../../components/ui/Field";
+import { useToast } from "../../components/ui/useToast";
 import { isApiError } from "../../lib/api/client";
 import { errorMessage } from "../../lib/api/errors";
 import { createOrder, searchActiveProducts } from "../../lib/api/resources";
@@ -69,6 +70,17 @@ const TOTAL_LIMIT_ERROR_ID = "order-total-limit-error";
 
 const inFlightKeys = new Set<string>();
 
+type Submission = { key: string; payload: OrderPayload };
+
+/**
+ * A request can settle after its page has unmounted and the user has started another
+ * order under a new key. Its outcome may then clear or rewrite the stored record only
+ * while that record still belongs to the key the request was sent with.
+ */
+function storageBelongsTo(key: string): boolean {
+  return readSubmission(sessionStorage)?.idempotencyKey === key;
+}
+
 function toPayload(values: FormValues): OrderPayload {
   return {
     customer_name: values.customer_name.trim(),
@@ -78,6 +90,8 @@ function toPayload(values: FormValues): OrderPayload {
 
 export function CreateOrderPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const toast = useToast();
   // A stored key is reused only if something was sent with it. A key that was never
   // sent is replaced, so a duplicated browser tab (which copies sessionStorage) cannot
   // create a second, different order under the same key.
@@ -134,17 +148,26 @@ export function CreateOrderPage() {
   }, [record]);
 
   const mutation = useMutation({
-    mutationFn: (payload: OrderPayload) =>
+    mutationFn: ({ key, payload }: Submission) =>
       createOrder({
-        idempotency_key: record.idempotencyKey,
+        idempotency_key: key,
         customer_name: payload.customer_name,
         items: payload.items,
       }),
-    onSuccess: (order) => {
+    onSuccess: (order, { key }) => {
+      if (!storageBelongsTo(key)) {
+        // The user abandoned this submission and may be entering it again. Say that it
+        // was saved after all, without leaving the page or touching the newer record.
+        toast(`Order ${order.order_number} from the abandoned submission was saved after all. Check Orders before entering it again.`, {
+          tone: "warning",
+        });
+        void queryClient.invalidateQueries({ queryKey: ["orders"] });
+        return;
+      }
       clearSubmission(sessionStorage);
       navigate(`/orders/${order.id}`);
     },
-    onError: (cause) => {
+    onError: (cause, { key }) => {
       if (isApiError(cause) && cause.status === 409) {
         setConflict(true);
         setUnresolved(false);
@@ -153,10 +176,14 @@ export function CreateOrderPage() {
         return;
       }
       if (isApiError(cause) && cause.status >= 400 && cause.status < 500) {
+        // Any other 4xx is rejected before anything is stored under the key, so the key
+        // may carry a corrected payload.
         const next = { ...record, ambiguous: false, submittedPayload: null };
         setUnresolved(false);
         setRecord(next);
-        writeSubmission(sessionStorage, next);
+        if (storageBelongsTo(key)) {
+          writeSubmission(sessionStorage, next);
+        }
         setMessage(errorMessage(cause, "The order was not accepted."));
         return;
       }
@@ -166,8 +193,8 @@ export function CreateOrderPage() {
         `${errorMessage(cause, "The response was ambiguous.")} The original order may already exist. Retry uses the same idempotency key.`,
       );
     },
-    onSettled: () => {
-      inFlightKeys.delete(record.idempotencyKey);
+    onSettled: (_order, _cause, { key }) => {
+      inFlightKeys.delete(key);
     },
   });
 
@@ -191,7 +218,7 @@ export function CreateOrderPage() {
     writeSubmission(sessionStorage, next);
     setUnresolved(false);
     setMessage("");
-    mutation.mutate(payload);
+    mutation.mutate({ key: record.idempotencyKey, payload });
   }
 
   // Preview only. Quantities that are not whole numbers leave the total unknown

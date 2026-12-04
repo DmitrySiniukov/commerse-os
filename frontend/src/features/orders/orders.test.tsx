@@ -251,7 +251,7 @@ describe("order submission", () => {
     expect(calls[1]?.idempotency_key).toBe(fresh.idempotencyKey);
   });
 
-  it("never sends a changed payload under a key that the server already answered", async () => {
+  it("never sends a changed payload under a key that met a conflict", async () => {
     const calls: CreateBody[] = [];
     vi.stubGlobal(
       "fetch",
@@ -303,6 +303,88 @@ describe("order submission", () => {
     await waitFor(() => expect(screen.getByLabelText("Customer name")).toHaveValue("Northwind"));
     expect(storedRecord().idempotencyKey).toBe("already-sent");
   });
+
+  it.each([
+    ["is accepted", () => json(orderFixture(), 202), true],
+    ["is rejected", () => json({ code: "validation_error", message: "Request validation failed.", details: [] }, 422), false],
+  ])(
+    "keeps a newer order's key when an abandoned request settles late and %s",
+    async (_outcome, lateAnswer, saved) => {
+      const calls: CreateBody[] = [];
+      const pending: Array<{ resolve: (response: Response) => void; reject: (cause: Error) => void }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === "POST") {
+            calls.push(JSON.parse(String(init.body)) as CreateBody);
+            return new Promise<Response>((resolve, reject) => {
+              pending.push({ resolve, reject });
+            });
+          }
+          if (String(input).includes("/products")) {
+            return json({ items: [product], page: 1, page_size: 8, total: 1 });
+          }
+          return json(orderFixture());
+        }),
+      );
+      const memoryRouter = createMemoryRouter(routes, { initialEntries: ["/orders/new"] });
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <ToastProvider>
+            <RouterProvider router={memoryRouter} />
+          </ToastProvider>
+        </QueryClientProvider>,
+      );
+
+      // Order A is sent, and the user leaves the page and comes back while it is in flight.
+      await addLampLine("Northwind");
+      const first = storedRecord().idempotencyKey;
+      fireEvent.click(screen.getByRole("button", { name: "Submit order" }));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      await act(async () => {
+        await memoryRouter.navigate("/products");
+      });
+      await act(async () => {
+        await memoryRouter.navigate("/orders/new");
+      });
+
+      // The user abandons A and sends order B under a new key.
+      fireEvent.click(await screen.findByRole("button", { name: "Start a new order" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Start new order" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await addLampLine("Contoso");
+      fireEvent.click(screen.getByRole("button", { name: "Submit order" }));
+      await waitFor(() => expect(calls).toHaveLength(2));
+      const second = calls[1]?.idempotency_key;
+      expect(second).not.toBe(first);
+      expect(storedRecord()).toMatchObject({ idempotencyKey: second, ambiguous: true });
+
+      // A settles only now. Its outcome must not clear or rewrite B's record, or a lost
+      // answer for B would leave nothing to retry and re-entering B would create it twice.
+      await act(async () => {
+        pending[0]?.resolve(lateAnswer());
+      });
+      expect(memoryRouter.state.location.pathname).toBe("/orders/new");
+      // A late success is still a definite answer, so the user is told that A exists.
+      const notice = /ORD-000123 from the abandoned submission was saved after all/;
+      if (saved) {
+        expect(await screen.findByText(notice)).toBeInTheDocument();
+      } else {
+        expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      }
+      expect(storedRecord()).toMatchObject({
+        idempotencyKey: second,
+        ambiguous: true,
+        submittedPayload: { customer_name: "Contoso", items: [{ product_id: productId, quantity: 1 }] },
+      });
+
+      await act(async () => {
+        pending[1]?.reject(new TypeError("network down"));
+      });
+      expect(await screen.findByText(/did not return a definite response/)).toBeInTheDocument();
+      expect(storedRecord()).toMatchObject({ idempotencyKey: second, ambiguous: true });
+    },
+  );
 });
 
 describe("order form validation", () => {
