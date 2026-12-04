@@ -42,8 +42,19 @@ def _send(order_id: uuid.UUID, attempt: int) -> None:
 
 
 def _definite_failure(exc: BaseException) -> bool:
-    if isinstance(exc, (ConnectionRefusedError, socket.gaierror)):
-        return True
+    """Whether the publish never reached a broker connection, so nothing was queued.
+
+    Kombu re-raises socket errors as OperationalError chained from the original, and
+    resolvers word a missing host differently: Docker Desktop reports EAI_NONAME for a
+    stopped broker container, Docker Engine on Linux reports EAI_AGAIN.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, (ConnectionRefusedError, socket.gaierror)):
+            return True
+        seen.add(id(current))
+        current = current.__cause__
     text = str(exc).lower()
     return (
         "refused" in text or "name or service not known" in text or "nodename nor servname" in text
