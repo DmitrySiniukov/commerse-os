@@ -35,6 +35,9 @@ frontend/cypress/reports/
 # Design reference kept on disk. It is not part of the public application.
 design-handoff/
 
+# Owner's private notes and drafts, kept on disk only.
+/private/
+
 # Local tooling and OS files
 .DS_Store
 *.log

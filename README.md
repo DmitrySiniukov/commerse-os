@@ -50,13 +50,15 @@ Tests: Pytest, Vitest with Testing Library, and Cypress. Versions are pinned in 
 
 ## Quick start
 
-To run the demo you need Docker with Docker Compose 2.24.4 or newer (for example, a current Docker Desktop).
+To run the demo you need Git and Docker with Docker Compose 2.24.4 or newer (for example, a current Docker Desktop). Node.js, Python, and Make are not needed to run it.
 
 ```bash
+git clone https://github.com/DmitrySiniukov/commerse-os.git
+cd commerse-os
 docker compose up --build
 ```
 
-No `.env` file is required. The first build takes a few minutes. `make down` stops the demo and keeps its data.
+No `.env` file is required. The images install every application dependency during the build, and the first build takes a few minutes. `make down` (or `docker compose down` without `-v`) stops the demo and keeps its data.
 
 - Application: http://127.0.0.1:3000
 - API docs: http://127.0.0.1:8000/docs
@@ -70,7 +72,18 @@ PostgreSQL, Redis, and AMQP are not published to the host. Every published port 
 
 ### Upgrading an existing demo volume
 
-The first start after this version adds a `seed_history` table and records that the existing seed is already present. RabbitMQ now has a fixed node name (`rabbit@rabbitmq`), so its queue survives a container recreate. A message queued before the upgrade under the old generated node name is not visible to the new node. If an order was left `PENDING` that way, use Redispatch on its detail page. Nothing in the existing volumes is deleted.
+A fresh clone with new volumes needs none of this. It applies only if you ran an earlier build of this demo on the same machine.
+
+- The first start adds a `seed_history` table and records that the existing seed is already present. Existing rows, including the timestamps the old seed wrote, are left as they are. Only a new volume gets the current seed.
+- RabbitMQ now has a fixed node name (`rabbit@rabbitmq`), so its queue survives a container recreate. The first `docker compose up` after the upgrade recreates the broker under that name, and the new node does not see messages queued under the old generated node name.
+
+Before that first start, while the old stack is still running, check that no order is waiting in the broker:
+
+```bash
+docker compose exec rabbitmq rabbitmqctl list_queues name messages_ready messages_unacknowledged
+```
+
+Both counts for `orders` should be 0, and the Orders screen filtered by `Pending` should hold no order you care about. If an order is left `PENDING` after the upgrade, use Retry dispatch on its detail page. Nothing in the existing volumes is deleted.
 
 ## Developer setup
 
@@ -108,7 +121,7 @@ Each test project has its own containers, volumes, image tags, and ports, so the
 
 Targets that delete volumes accept only `commerse-os-<purpose>` project names and refuse `commerse-os` itself. Cypress stops and starts RabbitMQ only after it has checked that the browser's base URL is served by that same isolated project.
 
-GitHub Actions workflow: [.github/workflows/ci.yml](.github/workflows/ci.yml). It is continuous integration only and does not deploy or publish anything. It has not run on GitHub yet.
+GitHub Actions workflow: [.github/workflows/ci.yml](.github/workflows/ci.yml). It is continuous integration only and does not deploy or publish anything. The local verification record does not include a hosted run; hosted results are on the repository's Actions page.
 
 ## Security model
 
@@ -140,6 +153,8 @@ These are not access control. Any program running on the same machine can still 
 - There is no authentication, authorization, payments, or multi-tenancy.
 - The official base images contain operating-system packages with published vulnerabilities. They are pinned to the newest patch tags available on 4 Dec 2026.
 - Confirmed order value is not collected revenue.
+- A request body with a bare `NaN` or `Infinity` literal (not valid JSON, but accepted by Python's parser) gets the generic 500 error envelope instead of a 422. Nothing is stored and no stack trace is returned.
+- If you leave the new-order page while its request is still in flight and come back, a retry of that order is ignored until the first request settles. The same idempotency key is kept, so the order is still created at most once.
 
 ## Repository
 
@@ -153,4 +168,8 @@ Screenshots of the running application are in [docs/screenshots](docs/screenshot
 
 ## Later
 
-Authentication, a transactional outbox, and a first hosted CI run on GitHub are the next decisions. They are not part of this release candidate.
+Authentication and a transactional outbox are the next decisions. They are not part of v0.1.0.
+
+## License
+
+commerse-os is released under the [MIT License](LICENSE). Copyright (c) 2026 Dmytro Siniukov. Third-party dependencies keep their own licenses; they are installed from npm, PyPI, and the official container images and are not vendored in this repository.

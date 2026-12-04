@@ -28,11 +28,11 @@ Publisher confirms mean the broker accepted a message. They do not mean a worker
 
 The lock queries now set `populate_existing=True`, which refreshes the identity-map object from the locked row. `test_second_apply_after_confirm_does_not_deduct_again` claims the attempt on two sessions, lets the first confirm, and asserts the second returns stale with one deduction.
 
-The pre-release audit found that this test could pass without the fix. SQLAlchemy's identity map holds objects weakly, so if garbage collection dropped the stale object between the two locks, the second lock loaded a fresh row anyway. The regression tests now keep a strong reference to the row, in variants with limited and ample stock. In a disposable copy, removing `populate_existing` from the order lock made all three targeted tests fail: stock was deducted twice, and a confirmed order was overwritten as rejected. With the fix in place they pass.
+The pre-release audit found that this test could pass without the fix. SQLAlchemy's identity map holds objects weakly, so if garbage collection dropped the stale object between the two locks, the second lock loaded a fresh row anyway. The regression tests now keep a strong reference to the row, in variants with ample and exactly sufficient stock. In a disposable copy, removing `populate_existing` from the order lock made both variants fail: with ample stock the order was deducted twice, and with exactly sufficient stock a confirmed order was overwritten as rejected. A third test in the same run, which does not depend on that line, still passed. With the fix in place all three pass.
 
 ## Idempotency
 
-The server stores a unique idempotency key and a fingerprint of the normalized customer name and the sorted lines. The same key and payload return the existing order. A different payload returns HTTP 409. The browser keeps that key in `sessionStorage` and sends it again after a lost response. A new key is created only after the user confirms that they are starting another order. That confirmation warns that the first request may already have been saved.
+The server stores a unique idempotency key and a fingerprint of the normalized customer name and the sorted lines. The same key and payload return the existing order. A different payload returns HTTP 409. The browser keeps that key in `sessionStorage` and sends it again after a lost response. A new key is created only after the user confirms that they are starting another order. That confirmation warns that the first request may already have been saved. Once a key has been sent, the browser never sends a changed payload under it; editing the order after an ambiguous response asks the user to abandon the first submission instead.
 
 ## Broker recovery
 
@@ -65,4 +65,8 @@ Commit-then-publish is simpler than an outbox and leaves a crash window. Manual 
 
 ## Limits
 
-This is not exactly-once delivery, not a production certification, and not evidence of a particular throughput. A database outage while recording a final technical failure leaves the order `PENDING`.
+This is not exactly-once delivery, not a production certification, and not evidence of a particular throughput. A database outage while recording a final technical failure leaves the order `PENDING`. If the user leaves the new-order page during a request and comes back, a retry is ignored until that request settles; the key is unchanged, so the order is still created at most once.
+
+## License
+
+MIT. See [LICENSE](../LICENSE).
