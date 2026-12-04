@@ -4,9 +4,7 @@ FROM node:22.23.5-bookworm AS build
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-# npm ci rejects this lockfile over a nested ajv optional-dependency mismatch.
-# npm install still installs from the lockfile.
-RUN npm install --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
