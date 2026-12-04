@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from app.api.text import MAX_PAGE
 from app.core.database import get_db
 from app.modules.products import service
 from app.modules.products.schemas import (
@@ -48,10 +49,10 @@ def list_categories(db: Session = Depends(get_db)) -> list[str]:
 
 @router.get("", response_model=ProductPage)
 def list_products(
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
-    search: str | None = None,
-    category: str | None = None,
+    search: Annotated[str | None, Query(max_length=200)] = None,
+    category: Annotated[str | None, Query(max_length=80)] = None,
     stock_status: StockStatus | None = None,
     include_archived: bool = False,
     sort: ProductSort = "name",
@@ -111,7 +112,7 @@ def adjust_inventory(
 @router.get("/{product_id}/inventory-movements", response_model=MovementPage)
 def list_movements(
     product_id: uuid.UUID,
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     db: Session = Depends(get_db),
 ) -> MovementPage:

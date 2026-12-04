@@ -38,7 +38,7 @@ def clean_tables() -> Iterator[None]:
         session.execute(
             text(
                 "TRUNCATE TABLE order_events, inventory_movements, order_items, "
-                "orders, products RESTART IDENTITY CASCADE"
+                "orders, products, seed_history RESTART IDENTITY CASCADE"
             )
         )
         session.execute(text("ALTER SEQUENCE order_number_seq RESTART WITH 1"))
@@ -47,7 +47,18 @@ def clean_tables() -> Iterator[None]:
         session.close()
 
 
+# The API only answers to allowed Host names; TestClient's default is "testserver".
+BASE_URL = "http://localhost"
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=BASE_URL) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def raw_client() -> Iterator[TestClient]:
+    """A client that returns 500 responses instead of re-raising server exceptions."""
+    with TestClient(app, base_url=BASE_URL, raise_server_exceptions=False) as test_client:
         yield test_client

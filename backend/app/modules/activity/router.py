@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from app.api.text import MAX_PAGE
 from app.core.database import get_db
 from app.modules.activity import service
 from app.modules.activity.schemas import ActivityPage, ActivityRead
@@ -13,7 +14,7 @@ router = APIRouter(prefix="/api/v1/activity", tags=["activity"])
 
 @router.get("", response_model=ActivityPage)
 def list_activity(
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     order_id: uuid.UUID | None = None,
     event_type: Annotated[str | None, Query(max_length=64)] = None,

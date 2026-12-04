@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.errors import AppError
 from app.api.money import quantize_money
+from app.api.text import MAX_STOCK_QUANTITY
 from app.core.cache import DASHBOARD_SUMMARY_KEY, cache_delete
 from app.core.config import get_settings
 from app.modules.inventory.models import InventoryMovement
@@ -191,6 +192,12 @@ def adjust_inventory(
             422,
             "negative_stock",
             "Inventory quantity cannot become negative.",
+        )
+    if next_quantity > MAX_STOCK_QUANTITY:
+        raise AppError(
+            422,
+            "stock_limit_exceeded",
+            f"Inventory quantity cannot exceed {MAX_STOCK_QUANTITY:,} units.",
         )
     product.stock_quantity = next_quantity
     session.add(

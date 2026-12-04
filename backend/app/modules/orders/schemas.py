@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_serializer
 
 from app.api.money import money_str
+from app.api.text import MAX_ORDER_LINE_QUANTITY, MAX_ORDER_LINES, Text120
 from app.modules.orders.models import OrderStatus
 
 OrderSort = Literal["created_at", "total_amount", "status", "order_number", "customer_name"]
@@ -15,13 +16,13 @@ DispatchStatus = Literal["confirmed", "failed", "uncertain", "not_dispatched"]
 
 class OrderItemCreate(BaseModel):
     product_id: uuid.UUID
-    quantity: int = Field(gt=0)
+    quantity: int = Field(ge=1, le=MAX_ORDER_LINE_QUANTITY)
 
 
 class OrderCreate(BaseModel):
     idempotency_key: uuid.UUID
-    customer_name: str = Field(min_length=1, max_length=120)
-    items: list[OrderItemCreate] = Field(min_length=1)
+    customer_name: Text120
+    items: list[OrderItemCreate] = Field(min_length=1, max_length=MAX_ORDER_LINES)
 
 
 class DispatchRead(BaseModel):
