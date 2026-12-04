@@ -1,0 +1,12 @@
+# Disposable clean-start ports. Use only with COMPOSE_PROJECT_NAME=commerse-os-smoke.
+# docker compose -f compose.yaml -f compose.smoke.yaml down -v is allowed for that project.
+services:
+  frontend:
+    ports: !override
+      - "127.0.0.1:3200:80"
+  api:
+    ports: !override
+      - "127.0.0.1:8200:8000"
+  rabbitmq:
+    ports: !override
+      - "127.0.0.1:15674:15672"
